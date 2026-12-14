@@ -1,0 +1,57 @@
+{
+  "name": "pi-stereo-view-visual",
+  "version": "0.2.1",
+  "type": "module",
+  "description": "Split Pi's conversation from tool output and agent activity, with a Visual view for widgets drawn by extension tool calls.",
+  "license": "MIT",
+  "author": "Alexander Shpuntenko",
+  "contributors": [
+    { "name": "Zao0", "url": "https://github.com/Zao0" }
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Zao0/pi-stereo-view-visual.git"
+  },
+  "homepage": "https://github.com/Zao0/pi-stereo-view-visual#readme",
+  "bugs": {
+    "url": "https://github.com/Zao0/pi-stereo-view-visual/issues"
+  },
+  "forkOf": "pi-stereo-view",
+  "upstream": "https://github.com/alexshpunt/pi-stereo-view",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "coding-agent",
+    "transcript",
+    "tui",
+    "split-pane",
+    "pi-extension",
+    "pi-coding-agent",
+    "terminal-ui"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "files": [
+    "src",
+    "skills",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "scripts": {
+    "check:package": "npm pack --dry-run"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  }
+}

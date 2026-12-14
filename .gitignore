@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+tmp/
+.agents/tmp/
+/.agents/verification/
+/.pi/
+/.linear-project
+images/.pi-image/
+assets/*.mp4
+*:Zone.Identifier
