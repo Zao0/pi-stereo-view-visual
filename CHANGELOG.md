@@ -17,11 +17,10 @@ First independent release of `pi-stereo-view-visual`, a fork of `pi-stereo-view`
 
 ### Changed
 
-- Distributed through GitHub rather than npm: install with `pi install git:github.com/Zao0/pi-stereo-view-visual`. The package therefore does not appear in the Pi package gallery, which indexes npm only.
+- Published to npm; install with `pi install npm:pi-stereo-view-visual`.
 - The `/stereo-view` command and its shortcuts are the same ones the upstream package registers, so install only one of the two.
 - Repository, homepage and issue links point at this fork.
-- The upstream logo, screenshots and demo animation are removed. The README now shows five of this fork's own captures: the split layout, the tool stream mid-work, and three visuals (a flowchart with feedback loops, rich Markdown, and a DAG/ER/table/map showcase). `assets/README.md` explains how to retake them.
-- `pi.image` and `pi.video` are gone from the manifest: they only feed the Pi gallery, which this fork is not in.
+- The upstream logo, screenshots and demo animation are removed; the README uses this fork's own captures.
 - `issues/` links in problem reports open this fork's issue tracker.
 
 ### Added
@@ -311,3 +310,15 @@ First release.
 - Search each panel with literal, Boolean and regular-expression queries.
 - Show optional timestamps and save layout preferences between sessions.
 - Keep the input dock full width and fall back to combined history in small terminals.
+## Changed
+
+- Published to npm as `pi-stereo-view-visual`, installable with `pi install npm:pi-stereo-view-visual`.
+- The `/stereo-view` command and its shortcuts are the same ones the upstream package registers, so install only one of the two.
+- Repository, homepage and issue links point at this fork.
+- The upstream logo, screenshots and demo animation are removed; the README uses this fork's own captures.
+- `issues/` links in problem reports open this fork's issue tracker.
+
+### Added
+
+- The **Visual view** described below, carried over from the `0.1.30-visual.1` fork build.
+
