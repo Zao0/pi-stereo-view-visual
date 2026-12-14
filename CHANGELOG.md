@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2 - 2026-12-14
+
+Documentation sync with the published package. No code changes.
+
+### Fixed
+
+- The 0.2.0 entry said the fork shipped through git only and was absent from the Pi package gallery. 0.2.1 is the first npm release, so 0.2.0 now reads as the fork baseline.
+
 ## 0.2.1 - 2026-12-14
 
 First npm release. Published as a lean package: only the runtime sources, the skill, and the docs needed to install and use it.

@@ -78,7 +78,7 @@ pi install npm:pi-stereo-view-visual
 Pin a release instead of tracking the latest version:
 
 ```sh
-pi install npm:pi-stereo-view-visual@0.2.1
+pi install npm:pi-stereo-view-visual@0.2.2
 ```
 
 Or install straight from GitHub:
