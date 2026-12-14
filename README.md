@@ -75,24 +75,6 @@ The package ships `openui-visuals`, a skill that tells the agent to draw with `r
 pi install npm:pi-stereo-view-visual
 ```
 
-Pin a release instead of tracking the latest version:
-
-```sh
-pi install npm:pi-stereo-view-visual@0.2.2
-```
-
-Or install straight from GitHub:
-
-```sh
-pi install git:github.com/Zao0/pi-stereo-view-visual
-```
-
-Try it for one session without touching your settings:
-
-```sh
-pi -e npm:pi-stereo-view-visual
-```
-
 Split history needs Pi's **fullscreen** TUI mode. Set it in `/settings`, or start Pi with:
 
 ```sh

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3 - 2026-12-14
+
+Documentation sync. No code changes.
+
+### Changed
+
+- Every install path now names one command: `pi install npm:pi-stereo-view-visual`. The pinned-version, git and one-session alternatives are gone from the README and release notes.
+
 ## 0.2.2 - 2026-12-14
 
 Documentation sync with the published package. No code changes.
