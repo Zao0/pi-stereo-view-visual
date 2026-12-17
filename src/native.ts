@@ -1,5 +1,5 @@
 import type { Theme, ToolInfo } from "@earendil-works/pi-coding-agent";
-import { Container, Spacer, stripTerminalSequences, Text, type Color, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { Container, Spacer, stripTerminalSequences, Text, truncateToWidth, type Color, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { searchText, type SearchEntry, type SearchHit } from "./search.ts";
 import { highlightSearchRows, searchHitRow, type SearchClock } from "./search-highlight.ts";
 import { CompactMessage, type BlockAnnotation, type TranscriptTimestamps } from "./timestamps.ts";
@@ -169,6 +169,8 @@ export class NativeDocument extends Container {
   private readonly clockOwners = new WeakMap<Component, Component>();
   private readonly compactBlocks = new Map<Component, CompactMessage>();
   private readonly visualRows = new WeakMap<Component, CompactTool>();
+  /** The plan visual's segment source while the plan is drawn at the end of Activity. */
+  private extraSegment?: Component;
   private readonly positions = new Map<Component, { row: number; lines: readonly string[]; clock?: SearchClock; excerptRow?: number }>();
   private excerpt?: SearchHit;
   private searchAnchor?: SearchHit;
@@ -507,24 +509,36 @@ export class NativeDocument extends Container {
     if (!this.visuals || this.pane !== "activity" || entry.kind !== "tool" || entry.owner !== entry.source || !isVisual(entry.source)) {
       return undefined;
     }
-    let row = this.visualRows.get(entry.source);
+    return this.visualRowFor(entry.source, entry.tool!().name, true);
+  }
+
+  /** The one-row shortcut to a visual: its number in the Visual view and a click that opens it there. */
+  private visualRowFor(source: Component, label: string, inIndex: boolean): CompactTool {
+    let row = this.visualRows.get(source);
     if (!row) {
-      const visuals = this.visuals;
+      const visuals = this.visuals!;
       // One argument object keeps the row's cache, which compares inputs by identity.
-      const args = { description: entry.tool!().name };
-      row = new CompactTool(() => ({ name: `◈ Visual ${visuals.number(entry.source)}`, args, status: "success" }), this.theme, {
+      const args = { description: label };
+      row = new CompactTool(() => ({ name: `◈ Visual ${visuals.number(source)}`, args, status: "success" }), this.theme, {
         metrics: this.metrics,
-        clock: () => this.showTimestamps() ? this.timestamps.label(entry.source) : "",
+        clock: () => this.showTimestamps() ? this.timestamps.label(source) : "",
         gutter: this.timestampGutter,
-        clockBackground: () => this.clockBackground(entry.source),
-        clockAction: () => this.clockJump(entry.source),
+        clockBackground: () => this.clockBackground(source),
+        clockAction: () => this.clockJump(source),
         // Open while the Visual view draws this visual.
-        expanded: () => visuals.shown() === entry.source,
-        toggle: () => { if (this.index.contains(entry.source, this.pane)) visuals.open(entry.source); },
+        expanded: () => visuals.shown() === source,
+        toggle: () => { if (!inIndex || this.index.contains(source, this.pane)) visuals.open(source); },
       });
-      this.visualRows.set(entry.source, row);
+      this.visualRows.set(source, row);
     }
     return row;
+  }
+
+  /** Activity's row for a non-tool visual, such as the plan; it is not an index entry, so it always opens. */
+  private extraVisualRow(): CompactTool | undefined {
+    if (!this.visuals || this.pane !== "activity") return undefined;
+    const extra = this.visuals.extra();
+    return extra ? this.visualRowFor(extra.source, "Plan", false) : undefined;
   }
   private indent(component: Component, depth: number, body = false): Component {
     if (!depth) return component;
@@ -931,6 +945,42 @@ export class NativeDocument extends Container {
       segment.build = build;
       segment.turn = turn;
       if (segment.lines.length) lastAct = turn;
+      order.push(segment);
+      row += segment.lines.length;
+    }
+    // Activity ends with a row for a non-tool visual, such as the plan drawn by plan mode.
+    const extra = this.extraVisualRow();
+    if (!extra) {
+      // The plan visual left the history: drop its stale segment so the map does not keep a row nobody draws.
+      const stale = this.extraSegment;
+      if (stale !== undefined) { this.segments.delete(stale); this.extraSegment = undefined; }
+    } else {
+      this.extraSegment = this.visuals!.extra()!.source;
+    }
+    if (extra) {
+      const extraSource = this.visuals!.extra()!.source;
+      let segment = this.segments.get(extraSource);
+      let lines: string[];
+      const components: Component[] = [extra];
+      const visibleIn = visibleBlock;
+      if (visibleBlock) components.unshift(new Spacer(1));
+      const rendered = components.flatMap(child => child.render(width));
+      lines = rendered.map(line => truncateToWidth(line, width, "…"));
+      visibleBlock = true;
+      toolRun = true;
+      if (segment) {
+        if (segment.estimate || !sameValues(segment.lines, lines)) segment.lines = lines;
+        if (!sameValues(segment.components, components)) segment.components = components;
+        Object.assign(segment, { heights: lines.map(() => 1), width, epoch: this.epoch, estimate: false,
+          visibleIn, toolRunIn: true, ruleIn: undefined, visibleOut: visibleBlock, toolRunOut: toolRun, print: [], build });
+      } else {
+        segment = { source: extraSource, turn: 0, components, heights: lines.map(() => 1), lines, width, epoch: this.epoch,
+          estimate: false, visibleIn, toolRunIn: true, ruleIn: undefined, visibleOut: visibleBlock, toolRunOut: toolRun, print: [], start: row, build };
+        this.segments.set(extraSource, segment);
+      }
+      segment.start = row;
+      segment.build = build;
+      segment.turn = 0;
       order.push(segment);
       row += segment.lines.length;
     }

@@ -69,6 +69,17 @@ Combined history still shows the widget where Pi puts it. Visuals that are not a
 
 The package ships `openui-visuals`, a skill that tells the agent to draw with `render_widget` — one widget per reply, reference first — and that the result opens in the Visual view. Pi lists it as `/skill:openui-visuals`, and the agent also loads it on its own when you ask for a chart, a diagram or a schema.
 
+## Plan mode, built in
+
+Plan mode is part of this extension now — there is no separate `@narumitw/pi-plan-mode` package to install, and no Plan pane or status widget competing for screen space. Run `/plan` to have the agent research and write a plan without changing files; the plan appears live in the **Visual view** as it is drafted, then updates through Ready, saved and implementing. `/plan show` brings the current plan back into view at any time.
+
+The plan is one more visual in the same `‹ n/m ›` browser and gets its own `◈ Visual N Plan` row in Activity, so it sits alongside charts and diagrams drawn by tools. With [pi-openui](https://pi.dev/packages/pi-openui) the plan's `##` sections become tabs; without it, the plan still renders as Markdown. There is no new setting to turn on: **New visuals** controls the plan view the same way it controls any other visual.
+
+While planning, the agent interviews you grill-me style: it asks the open decisions in numbered rounds, each question with a recommended answer and a reason, and only moves on when the current round is settled. `/plan grill` starts that deep interview directly (and can be re-run mid-plan to keep grilling). A draft that has not written anything yet, or cannot be read, shows its status in the Visual view instead of an empty panel.
+Plan mode's own prompt already explains the workflow, so no extra skill is needed; the package only ships `openui-visuals`.
+
+`/plan tools` opens a small multi-select list of the tools Plan mode may use (Space toggles a tool, Enter confirms, Esc cancels). Before starting it saves the selection as the default allowlist; while Plan mode is active it updates the current session's allowlist immediately. Built-in mutating tools stay blocked by policy; inactive or hidden tools are shown greyed out with the reason.
+
 ## Install
 
 ```sh
@@ -154,6 +165,7 @@ Search reaches the whole conversation branch — off-screen messages, hidden thi
 | Settings | `/stereo-view settings` |
 | Toolbar / headers | `/stereo-view toolbar` · `/stereo-view headers` · `/stereo-view both` |
 | Button legend | `/stereo-view help` |
+| Enter / manage plan mode | `/plan` · `/plan show` focuses the plan in the Visual view |
 
 Shortcuts: `Ctrl+Alt+T` split, `Ctrl+Alt+S` swap, `Ctrl+Alt+V` switch Activity between tools and visuals, `Ctrl+Alt+Left/Right` resize, `Ctrl+Alt+Up/Down` change the active panel.
 
@@ -170,7 +182,7 @@ Shortcuts: `Ctrl+Alt+T` split, `Ctrl+Alt+S` swap, `Ctrl+Alt+V` switch Activity b
 - Pi 1.6.0 or newer. Tested against 1.10.0.
 - Node.js 22.19 or newer.
 - A terminal that supports fullscreen TUI mode.
-- [pi-openui](https://pi.dev/packages/pi-openui) for the Visual view.
+- [pi-openui](https://pi.dev/packages/pi-openui) for rich Visual views (charts, tabs); plans also render as plain Markdown without it.
 - Also tested with [Pi-Bolt](https://github.com/opensec-git/Pi-Bolt) 1.1.7.
 - Regex search needs `ripgrep`.
 

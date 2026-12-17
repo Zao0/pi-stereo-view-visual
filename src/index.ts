@@ -12,6 +12,8 @@ import { beforeFirstFrame } from "./startup.ts";
 import { observeNativeEditor } from "./native-editor.ts";
 import { NestedCalls } from "./nested-calls.ts";
 import { ProblemReporter } from "./report.ts";
+import planMode, { type PlanContentSnapshot } from "./plan/index.ts";
+import { PlanVisualController } from "./plan-visual.ts";
 
 const DELAYS = [1, 2, 3, 5, 10, 30];
 /**
@@ -60,6 +62,17 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
   let settingsOpen = false;
   const closeSearch = (): void => { layout?.closeSearch(false); };
 
+  // Plan mode is vendored in src/plan. Its single content funnel pushes each revision here; the controller owns a
+  // stable visual across the whole session so the browser and Activity row never churn when the plan changes.
+  // Live theme accessor shared by the layout and the plan visual, so a runtime theme change restyles both.
+  let planUi: ExtensionContext["ui"] | undefined;
+  let planTheme: unknown = { fg: (_token: string, text: string) => text, bg: (_token: string, text: string) => text,
+    bold: (text: string) => text, colors: {} };
+  const currentTheme = (): unknown => planUi?.theme ?? planTheme;
+  const planController = new PlanVisualController(currentTheme);
+  const planChanged = (change?: { changed: boolean; focus: boolean }): void => { layout?.planChanged(change); host?.requestRender(); };
+  planController.onChange(planChanged);
+  planMode(pi, { onPlanContent: (snapshot: PlanContentSnapshot): void => { planController.accept(snapshot); } });
   const openSettings = async (ui: ExtensionContext["ui"]): Promise<void> => {
     if (settingsOpen) return;
     settingsOpen = true;
@@ -317,6 +330,7 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
 
   const createLayout = (tui: TUI, ui: ExtensionContext["ui"], session: ExtensionContext["sessionManager"]): void => {
     host = tui;
+    planUi = ui;
     timestamps = new TranscriptTimestamps(session);
     nested.restore(session.getBranch());
     const problems = new ProblemReporter(ui, copyToClipboard);
@@ -333,8 +347,9 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
         }
         void copyToClipboard(text).then(() => ui.notify("Block sent to clipboard.", "info"),
           error => ui.notify("Could not copy block: " + String(error), "error"));
-      }, () => pi.getAllTools(), nested, () => nativeEditor.get(tui), problem => problems.show(problem));
-    try { ensureLayout(); }
+      }, () => pi.getAllTools(), nested, () => nativeEditor.get(tui), problem => problems.show(problem),
+      () => planController.extra());
+    try { ensureLayout(); planChanged({ changed: false, focus: false }); }
     catch (error) {
       layout.dispose();
       layout = undefined;
@@ -347,6 +362,7 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
   const releaseStartup = beforeFirstFrame((tui, ui, session) => {
     earlySession = session.getSessionId();
     createLayout(tui, ui, session);
+    planUi = ui;
     const mounted = layout;
     return () => { mounted?.dispose(); };
   });
@@ -369,9 +385,10 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
     let finish: () => void = () => {};
     await ctx.ui.custom<void>((tui, _theme, _keys, done) => {
       if (early) host = tui;
-      else createLayout(tui, ctx.ui, ctx.sessionManager);
+      else { createLayout(tui, ctx.ui, ctx.sessionManager); planUi = ctx.ui; }
       finish = done;
       ensureLayout();
+      if (!early) planChanged({ changed: false, focus: false });
       // Pi starts its terminal before session_start, also after an early layout mount.
       layout?.markTerminalStarted();
       return new Text("", 0, 0);
@@ -422,8 +439,8 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
     pi.appendEntry(TOOL_START_ENTRY, { toolCallId: event.toolCallId, time: Date.now() });
     host?.requestRender();
   });
-  pi.on("session_tree", (_event, ctx) => { closeSearch(); nested.restore(ctx.sessionManager.getBranch()); timestamps?.reset(); layout?.resetVisuals(); host?.requestRender(); });
-  pi.on("session_compact", (_event, ctx) => { closeSearch(); nested.restore(ctx.sessionManager.getBranch()); timestamps?.reset(); layout?.resetVisuals(); host?.requestRender(); });
+  pi.on("session_tree", (_event, ctx) => { closeSearch(); nested.restore(ctx.sessionManager.getBranch()); timestamps?.reset(); layout?.resetVisuals(); planChanged({ changed: true, focus: false }); });
+  pi.on("session_compact", (_event, ctx) => { closeSearch(); nested.restore(ctx.sessionManager.getBranch()); timestamps?.reset(); layout?.resetVisuals(); planChanged({ changed: true, focus: false }); });
   pi.on("session_shutdown", async () => {
     releaseStartup();
     nativeEditor.dispose();
@@ -464,7 +481,7 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
         const choice = await ctx.ui.select("Copy a block from the active panel", blocks.map(block => block.label));
         blocks.find(block => block.label === choice)?.copy();
       } else if (action === "help") {
-        ctx.ui.notify("pi-stereo-view-visual: choose icon or text buttons in /stereo-view settings. Buttons: ▣/Combine combines history, ◫/Split separates it, ▤/Rows and ▥/Columns change layout, ↕/↔/Swap exchanges panels, ↗/Maximize and ↙/Restore change panel size, ⌕/Find searches, ⊟/Compact tools and ⊞/Full tools toggle compact tools, ≡/Settings opens settings, ⌃/⌄ hides or restores pane headers, ⧉/Copy copies a block, ⇄/Go to or a click on a block's clock opens the same point in the other panel. /stereo-view copy chooses a block with the keyboard. Ctrl+F searches and PgUp/PgDn scroll the active panel; Ctrl+Alt+Up/Down switches it. Drag the ═ or ║ divider to resize. Use /stereo-view toolbar or /stereo-view headers to toggle either set of controls, or /stereo-view both to toggle both. ◈/Visual shows the visual an extension drew, such as a chart, in place of Activity's tool stream, and ⋯/Thinking returns to it; ‹ and › under the title move between visuals. /stereo-view view <thinking|visual> switches and Ctrl+Alt+V toggles; /stereo-view visual <next|prev|n> picks one.", "info");
+        ctx.ui.notify("pi-stereo-view-visual: choose icon or text buttons in /stereo-view settings. Buttons: ▣/Combine combines history, ◫/Split separates it, ▤/Rows and ▥/Columns change layout, ↕/↔/Swap exchanges panels, ↗/Maximize and ↙/Restore change panel size, ⌕/Find searches, ⊟/Compact tools and ⊞/Full tools toggle compact tools, ≡/Settings opens settings, ⌃/⌄ hides or restores pane headers, ⧉/Copy copies a block, ⇄/Go to or a click on a block's clock opens the same point in the other panel. /stereo-view copy chooses a block with the keyboard. Ctrl+F searches and PgUp/PgDn scroll the active panel; Ctrl+Alt+Up/Down switches it. Drag the ═ or ║ divider to resize. Use /stereo-view toolbar or /stereo-view headers to toggle either set of controls, or /stereo-view both to toggle both. ◈/Visual shows the visual an extension drew, such as a chart, in place of Activity's tool stream, and ⋯/Thinking returns to it; ‹ and › under the title move between visuals. /stereo-view view <thinking|visual> switches and Ctrl+Alt+V toggles; /stereo-view visual <next|prev|n> picks one. The plan your agent writes with /plan is one of the visuals, live as it is drafted; /plan show focuses it.", "info");
       } else if (action === "swap") layout.swap();
       else if (action === "width" && /^\d+$/.test(target ?? "")) layout.setWidth(Number(target));
       else if (action === "height" && target === "auto") layout.setHeight(null);

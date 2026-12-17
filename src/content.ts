@@ -3,7 +3,7 @@ import { searchText, type SearchEntry } from "./search.ts";
 import { NestedCalls } from "./nested-calls.ts";
 import { sameValues } from "./render-cache.ts";
 import { usageLabel, type RecordedUsage, type ToolMetrics } from "./recorded-metrics.ts";
-import { isVisual } from "./visual.ts";
+import { isVisual, type ExtraVisual } from "./visual.ts";
 
 export type Pane = "activity" | "chat";
 export type ContentKind = "dialogue" | "system" | "thinking" | "tool" | "shell";
@@ -57,6 +57,8 @@ export interface ContentEntry {
   tool?(): ToolSummary;
   /** Exactly one projection of a finished model response owns its recorded usage. */
   modelUsage?(): RecordedUsage | undefined;
+  /** A non-tool visual, such as the plan, drawn in the Visual view; absent on every history entry. */
+  extra?: ExtraVisual;
 }
 /** A call's status from Pi's result fields, which Pi updates in place without invalidating the call. */
 export function callStatus(call: Component): ToolSummary["status"] {

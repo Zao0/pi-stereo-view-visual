@@ -13,9 +13,13 @@ import type { TranscriptTimestamps } from "./timestamps.ts";
 import { PANEL_SEARCH_ROWS, PanelSearch, PanelSearchShortcut, type SearchHit } from "./search.ts";
 import { SplitSurface } from "./surface.ts";
 import { showsPiWindow } from "./pi-windows.ts";
-import { VisualDocument, visualWidget, type VisualHost } from "./visual.ts";
+import { VisualDocument, visualWidget, type ExtraVisual, type VisualHost } from "./visual.ts";
 import { sameValues } from "./render-cache.ts";
 import type { Problem } from "./report.ts";
+
+/** The source identity of a visual entry: a tool call's component, or the plan visual's stable source. */
+const sourceOf = (entry: ContentEntry | undefined): Component | undefined =>
+  entry === undefined ? undefined : (entry.extra?.source ?? entry.source);
 
 type NativeTui = TUI & {
   layoutRoot?: Container;
@@ -241,6 +245,8 @@ export class TranscriptLayout {
   /** The newest visual of the previous frame, and whether this history was read at all yet. */
   private visualSeen?: Component;
   private visualTracked = false;
+  /** The plan visual shared with the plan-mode controller; undefined when no plan is present. */
+  private plan?: () => ExtraVisual | undefined;
   private readonly searchShortcut = new PanelSearchShortcut();
   private readonly searchRows: Record<Pane, VStack> = { chat: new VStack(), activity: new VStack() };
   private search?: {
@@ -282,7 +288,15 @@ export class TranscriptLayout {
     /** Show a problem that stops the split, with a way to report it. */
     private readonly report: (problem: Problem) => void = problem => this.warn("pi-stereo-view-visual " + problem.summary +
       (problem.error === undefined ? "" : ": " + (problem.error instanceof Error ? problem.error.message : String(problem.error)))),
-  ) {}
+    plan?: () => ExtraVisual | undefined,
+  ) {
+    if (plan) this.plan = plan;
+  }
+
+  /** Share the session's plan visual; undefined when there is no plan to draw. */
+  setPlanVisual(source: (() => ExtraVisual | undefined) | undefined): void {
+    this.plan = source;
+  }
 
   /** The zoom the split shows: the user's, or Activity while a Pi window maximizes it. */
   private get zoom(): Preferences["zoom"] {
@@ -459,7 +473,10 @@ export class TranscriptLayout {
     }
     // A visual opens from its first row, unlike a history that follows its end.
     this.visual = new PanelScrollView(new VisualDocument(
-      () => { const entry = this.visualList()[this.visualPosition()]; return entry && visualWidget(entry.source); },
+      () => {
+        const entry = this.visualList()[this.visualPosition()];
+        return entry?.extra?.widget ?? (entry && visualWidget(entry.source));
+      },
       () => this.theme(), () => this.activate("activity"), () => this.setActivityView("thinking")), { ...scrollOptions, follow: "none" },
       () => this.activate("activity"), () => this.activityView === "visual" && this.searchPane() === "activity");
     let historyHeight = 0;
@@ -1194,13 +1211,25 @@ export class TranscriptLayout {
 
   /** The session's visuals: read once per frame while one is laid out, and again between events. */
   private readVisuals(): void {
-    const visuals = this.frameVisuals = this.index?.visuals() ?? [];
+    const visuals = this.frameVisuals = this.allVisuals();
     queueMicrotask(() => { if (this.frameVisuals === visuals) this.frameVisuals = undefined; });
     this.followVisual(visuals);
   }
 
+  /** Tool-result visuals, plus the plan visual at the end whenever plan mode has content. */
+  private allVisuals(): ContentEntry[] {
+    const visuals = this.index?.visuals() ?? [];
+    const extra = this.plan?.();
+    if (!extra) return visuals;
+    const entry: ContentEntry = {
+      source: extra.source, owner: extra.source, component: extra.source, kind: "tool", spacing: [], compact: false,
+      search: () => ({ label: "Plan", text: "" }), extra,
+    };
+    return [...visuals, entry];
+  }
+
   private visualList(): ContentEntry[] {
-    return this.frameVisuals ?? this.index?.visuals() ?? [];
+    return this.frameVisuals ?? this.allVisuals();
   }
 
   /** The selected visual, kept inside a list that lost entries, such as after a branch change. */
@@ -1211,12 +1240,13 @@ export class TranscriptLayout {
   /** What Activity's document asks about the visuals, which it shows as one row each. */
   private visualHost(): VisualHost {
     return {
-      shown: () => this.visualList()[this.visualPosition()]?.source,
-      number: source => this.visualList().findIndex(entry => entry.source === source) + 1,
+      shown: () => sourceOf(this.visualList()[this.visualPosition()]),
+      number: source => this.visualList().findIndex(entry => sourceOf(entry) === source) + 1,
       open: source => {
-        const index = this.visualList().findIndex(entry => entry.source === source);
+        const index = this.visualList().findIndex(entry => sourceOf(entry) === source);
         if (index >= 0) this.showVisual(index);
       },
+      extra: () => this.plan?.(),
     };
   }
 
@@ -1225,14 +1255,18 @@ export class TranscriptLayout {
    * read for the first time, or rebuilt around other components, brings nothing up.
    */
   private followVisual(visuals: readonly ContentEntry[]): void {
-    const newest = visuals.at(-1)?.source;
+    // The plan visual is driven by planChanged(), not by arrival: ignore it here so a plan does not mask a new
+    // tool visual that arrived before it in the list.
+    const tools = visuals.filter(entry => entry.extra === undefined);
+    const newest = sourceOf(tools.at(-1));
     const seen = this.visualSeen;
     this.visualSeen = newest;
     if (this.visualIndex > visuals.length - 1) this.visualIndex = Math.max(0, visuals.length - 1);
     if (!this.visualTracked) { this.visualTracked = true; return; }
     if (newest === undefined || newest === seen) return;
-    if (seen !== undefined && !visuals.some(entry => entry.source === seen)) return;
-    this.visualIndex = visuals.length - 1;
+    if (seen !== undefined && !visuals.some(entry => sourceOf(entry) === seen)) return;
+    const index = visuals.findIndex(entry => sourceOf(entry) === newest);
+    this.visualIndex = index < 0 ? visuals.length - 1 : index;
     this.visual?.scrollTo(0, { disableFollow: true });
     if (!this.preferences.visualAutoShow || this.activityView === "visual") return;
     this.activityView = "visual";
@@ -1245,6 +1279,29 @@ export class TranscriptLayout {
   resetVisuals(): void {
     this.visualTracked = false;
     this.visualSeen = undefined;
+  }
+
+  /**
+   * Called after plan content is emitted. Only a real content change, or an explicit show request (/plan show),
+   * selects and brings up the plan visual; other emissions just refresh. With visualAutoShow off the stream stays
+   * put unless the Visual view is already open.
+   */
+  planChanged(change: { changed: boolean; focus: boolean } = { changed: true, focus: false }): void {
+    this.readVisuals();
+    const list = this.visualList();
+    const index = list.findIndex(entry => entry.extra !== undefined);
+    if (index < 0) { this.changed(false); return; } // cleared: readVisuals already clamped the index
+    if (!change.changed && !change.focus) { this.changed(false); return; }
+    this.visualIndex = index;
+    this.visual?.scrollTo(0, { disableFollow: true });
+    if ((change.focus || this.preferences.visualAutoShow) || this.activityView === "visual") {
+      if (this.activityView !== "visual") {
+        this.activityView = "visual";
+        this.activate("activity");
+        if (this.search?.pane === "activity") this.closeSearch(false);
+      }
+      this.changed(false);
+    } else this.host?.requestRender();
   }
 
   /** Show Activity's tool stream or its Visual view; the other leaves the tree, as a zoomed-out panel does. */

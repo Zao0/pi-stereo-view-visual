@@ -10,6 +10,14 @@ export function isVisual(source: Component): boolean {
 const drawn = (value: unknown): value is Component =>
   !!value && typeof (value as Component).render === "function" && typeof (value as Component).invalidate === "function";
 
+/** A visual that is not a tool result, such as the plan drawn by plan mode. */
+export interface ExtraVisual {
+  /** The stable identity of this visual among the session's visuals. */
+  source: Component;
+  /** The component that draws it. */
+  widget: Component;
+}
+
 /** How Activity's document offers the visuals that the Visual view draws. */
 export interface VisualHost {
   /** The visual the Visual view draws now. */
@@ -18,6 +26,8 @@ export interface VisualHost {
   number(source: Component): number;
   /** Draw a visual in the Visual view. */
   open(source: Component): void;
+  /** A visual that is not a tool call's result, when the session has one. */
+  extra(): ExtraVisual | undefined;
 }
 
 /**

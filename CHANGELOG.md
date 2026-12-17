@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 - 2026-12-15
+
+Plan mode is now built in, and its plan is drawn live in the Visual view.
+
+### Added
+
+- `/plan` commands (vendored plan-mode core): research and write a plan without changing files, then review, save or implement it. No separate `@narumitw/pi-plan-mode` install, Plan pane or status widget is needed.
+- The plan is one of the Visual view's visuals: it has an `◈ Visual N Plan` row in Activity, its own place in the `‹ n/m ›` browser, and a label that follows its state — draft, ready, saved or implementing. Plan content is pushed to the view as it changes and `/plan show` focuses it again.
+- `/plan tools` opens a simple multi-select list (↑↓ move, Space toggle, Enter confirm, Esc cancel). Before starting it saves the default allowlist; during Plan mode it updates the current session's allowlist immediately. Blocked or inactive tools are shown greyed out with the reason.
+- `/plan grill` starts a deep grill-me interview; planning questions are plain text in numbered rounds, each with a recommended answer.
+- `/plan` keeps its notifications to short lines, and its command completions only list the common ones (`grill`, `show`, `tools`, `exit`); the other subcommands still work when typed.
+
+### Changed
+
+- Tool-result visuals and the plan visual now share one pipeline: the Visual view draws the actual widget component for either, with the same auto-show setting and navigation.
+- A plan renders as OpenUI tabs and Markdown when [pi-openui](https://pi.dev/packages/pi-openui) is available, and as plain pi-tui Markdown otherwise. The pi-openui import stays optional and dynamic.
+
 ## 0.2.3 - 2026-12-14
 
 Documentation sync. No code changes.
