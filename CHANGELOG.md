@@ -11,6 +11,7 @@ Plan mode is now built in, and its plan is drawn live in the Visual view.
 - `/plan tools` opens a simple multi-select list (↑↓ move, Space toggle, Enter confirm, Esc cancel). Before starting it saves the default allowlist; during Plan mode it updates the current session's allowlist immediately. Blocked or inactive tools are shown greyed out with the reason.
 - `/plan grill` starts a deep grill-me interview; planning questions are plain text in numbered rounds, each with a recommended answer.
 - `/plan` keeps its notifications to short lines, and its command completions only list the common ones (`grill`, `show`, `tools`, `exit`); the other subcommands still work when typed.
+- Plan mode's default tool allowlist includes `render_widget` when pi-openui is installed: the agent can ask open decisions as interactive **Choice** widgets in the Visual view (pick options, press Send answers, answers return as one message); plain-text numbered questions remain the fallback.
 
 ### Changed
 

@@ -35,6 +35,7 @@ Sharpen the plan with a relentless interview before writing anything final: walk
 - One issue per question; keep each question short and concrete. If code or configuration can answer it, explore instead of asking.
 - Bias toward questions over guessing: if a high-impact ambiguity remains, do not produce a proposed plan yet.
 - Do not call plan_mode_question; structured questionnaires are unavailable. Clarifying questions are plain text: write concise numbered questions in your assistant message and wait for the reply.
+- For a decision with concrete options, draw the question in the Visual view with render_widget using the Choice component (one widget per round; several Choices in one Card/Tabs; put the recommended option first). The user picks options and presses Send answers; their answers come back as one message. Use plain-text numbered questions when render_widget is unavailable or the question is open-ended.
 - For an unanswered preference or tradeoff, use the recommended option only when it is low risk and record that default as an explicit assumption in the final plan.
 - Stop grilling only when no decision is left unasked: every remaining choice has an answer or an explicit recorded assumption.
 
@@ -43,6 +44,7 @@ Sharpen the plan with a relentless interview before writing anything final: walk
 - Once intent is stable, keep grilling the implementation frontier until the spec is decision-complete: approach, interfaces, data flow, edge cases/failure modes, testing and acceptance criteria, and any migration or compatibility constraints.
 - Ask in rounds again: every open implementation question that does not depend on another open question, numbered, each with a recommended answer.
 - Ask important preferences, tradeoffs, or assumption locks as the numbered questions above.
+- When render_widget is available and the remaining choices are concrete options, ask them as Choice components in the Visual view instead of prose; keep one decision per Choice and include a recommended option.
 - Treat plan_mode_complete as callable when it is listed in the current request's active tools. Do not infer that it is unavailable from earlier modes or conversation history.
 
 ## Ending each turn

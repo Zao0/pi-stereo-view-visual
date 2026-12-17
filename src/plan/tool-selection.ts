@@ -95,9 +95,18 @@ export function filterAvailableSelectedToolNames(
   return unique(names.filter((name) => availableNames.has(name)));
 }
 
+/** Plan tool that draws interactive Choice questions in the Visual view (pi-openui's render_widget). */
+export const PLAN_VISUAL_QUESTION_TOOL = "render_widget";
+
 export function defaultPlanModeToolNames(tools: ToolInfo[], configuredNames: string[] | undefined) {
   if (configuredNames !== undefined) return unique(configuredNames);
-  return tools.filter((tool) => isBuiltinTool(tool) && SAFE_BUILTIN_PLAN_TOOLS.has(tool.name)).map((tool) => tool.name);
+  const names = tools.filter((tool) => isBuiltinTool(tool) && SAFE_BUILTIN_PLAN_TOOLS.has(tool.name)).map((tool) => tool.name);
+  // Bind the visual-question tool by default when it is installed and selectable, so the model can ask with Choice.
+  const visualQuestion = tools.find(
+    (tool) => tool.name === PLAN_VISUAL_QUESTION_TOOL && classifyPlanModeTool(tool) !== "blocked",
+  );
+  if (visualQuestion) names.push(visualQuestion.name);
+  return unique(names);
 }
 
 interface PlanModeToolSelectionSnapshot {
