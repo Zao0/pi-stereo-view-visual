@@ -4,7 +4,6 @@ import {
   canSelectToolInPlanMode,
   classifyPlanModeTool,
   isBuiltinTool,
-  SAFE_BUILTIN_PLAN_TOOLS,
 } from "./tool-policy.ts";
 
 export function toolNameFromLegacyKey(key: string, tools: ToolInfo[]) {
@@ -98,15 +97,31 @@ export function filterAvailableSelectedToolNames(
 /** Plan tool that draws interactive Choice questions in the Visual view (pi-openui's render_widget). */
 export const PLAN_VISUAL_QUESTION_TOOL = "render_widget";
 
+/**
+ * The single canonical recommended allowlist for Plan mode, in the order shown to the user and in settings.
+ * Only names present and selectable among the installed tools are used; render_widget is optional, and
+ * bash / powershell remain read-only-filtered by the existing command policy.
+ */
+export const RECOMMENDED_DEFAULT_PLAN_TOOLS = [
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "bash",
+  "powershell",
+  PLAN_VISUAL_QUESTION_TOOL,
+] as const;
+
+export function recommendedDefaultPlanToolNames(tools: ToolInfo[]): string[] {
+  const selectableNames = new Set(
+    tools.filter((tool) => canSelectToolInPlanMode(tool)).map((tool) => tool.name),
+  );
+  return RECOMMENDED_DEFAULT_PLAN_TOOLS.filter((name) => selectableNames.has(name));
+}
+
 export function defaultPlanModeToolNames(tools: ToolInfo[], configuredNames: string[] | undefined) {
   if (configuredNames !== undefined) return unique(configuredNames);
-  const names = tools.filter((tool) => isBuiltinTool(tool) && SAFE_BUILTIN_PLAN_TOOLS.has(tool.name)).map((tool) => tool.name);
-  // Bind the visual-question tool by default when it is installed and selectable, so the model can ask with Choice.
-  const visualQuestion = tools.find(
-    (tool) => tool.name === PLAN_VISUAL_QUESTION_TOOL && classifyPlanModeTool(tool) !== "blocked",
-  );
-  if (visualQuestion) names.push(visualQuestion.name);
-  return unique(names);
+  return recommendedDefaultPlanToolNames(tools);
 }
 
 interface PlanModeToolSelectionSnapshot {

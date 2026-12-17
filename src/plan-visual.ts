@@ -298,8 +298,8 @@ export class PlanVisualController {
   }
 
   /** The non-tool visual pair for layout, or undefined when the plan is cleared/empty. */
-  extra(): { source: Component; widget: Component } | undefined {
-    return this.hasContent() ? { source: this.source, widget: this.widget } : undefined;
+  extra(): { source: Component; widget: Component; label: string; kind: "plan" } | undefined {
+    return this.hasContent() ? { source: this.source, widget: this.widget, label: "Plan", kind: "plan" } : undefined;
   }
 
   /** Register a change callback; returns an unsubscribe function. */

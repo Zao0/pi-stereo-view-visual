@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.0 - 2026-12-15
+
+Bro is an on-demand window inside Activity, opened only when you ask for it.
+
+### Added
+
+- `/bro open` (or `/bro` with no arguments) mounts a bordered Bro card in Activity; `/bro close` closes it and saves the thread. The main editor `/bro` command supports only `open` and `close` (with argument completion); other subcommands notify a hint to use the Bro window instead of opening it or running anything. The card shows a **Bro** title bar with its own model, a fixed **conversation-only** label, running spinner and elapsed seconds, Markdown-rendered answers with **You** / **Bro** labels, a distinct error notice, and a fixed composer with `Enter send · Esc close · ↑↓/PgUp/PgDn scroll · /model /clear /close`.
+- Bro is a third Activity view (`thinking` | `visual` | `bro`). The conversation is a private in-process Pi follow-up seeded with recent main-session turns; nothing enters the main conversation. Bro is always conversation-only/read-only: its backend access is always `restricted` and it never edits files or runs commands.
+- `/bro close`, `Esc` in the composer and `/close` save the thread into a Pi session entry and release the controller, scroll view, composer and card; `/bro open` restores the thread. `/clear` inside Bro aborts any running request, clears the conversation and continuation, persists an empty thread to the Pi session entry immediately, keeps the Bro window open on the Bro view, focuses the composer, shows the empty-state hint and notifies `Bro cleared`.
+- `/model` (or `/model <provider/id>`) in the Bro composer opens a filterable picker over the session's available models or sets one directly and saves the choice to `bro-settings.json`. Bro never inherits the main window's model.
+- Vendored Bro core (`src/bro/`): Pi in-process backend, btw prompt, transcript capture and settings parsing; no external CLI backends.
+
+### Changed
+
+- `/plan tools` is now a **Choose Plan mode tools** picker with a clear status legend: `✓` bold/accent = allowed and selected, `○` muted = allowed but optional (Space toggles), `✗` red = blocked in Plan mode (cannot be toggled). Allowed rows are grouped under **Allowed in Plan** first, blocked rows under **Blocked in Plan** with a reason (`edit` / `write` / `update_plan` are read-only, other blocked tools are "Not allowed in Plan mode"). New `r` key restores the recommended defaults; footer shows counts and the default list. Mouse clicks map to the visible rows (section lines, hints and scrolling accounted for). The print/json-mode warning is unchanged.
+- Plan mode ships with a preconfigured allowlist: the canonical recommended defaults are `read grep find ls bash powershell render_widget` (`render_widget` only when installed/selectable; `bash` / `powershell` still read-only-filtered). Automatic plan start uses these defaults; the list is seeded once into `defaultPlanTools` (never overwriting an existing list). Blocked by policy: `edit`, `write`, `update_plan`, `plan_mode_question`, any tool outside the active allowlist and mutating shell commands; `plan_mode_complete` stays available as the internal finalization helper.
+- Bro is no longer allocated when closed: no controller, document, scroll view, input, header rows or permanent Bro toolbar button exists until `/bro open`. Opening restores only the saved conversation thread; no Bro visuals or extras are registered. The Activity toolbar no longer carries a Bro button.
+- Bro answers render as Markdown through pi-tui and `getMarkdownTheme()` instead of raw text, so bold, inline code and list markers display properly.
+- Extra visuals are now a list with a label and kind (`plan`), so Activity rows and the Visual browser number plan visuals consistently with tool visuals. Bro no longer registers `Bro` extras or creates `◈ Visual N Bro` rows.
+- The Bro composer offers inline slash-command suggestions while typing `/`: `/model`, `/clear`, `/close` filter by prefix, `↑↓` selects, `Tab` completes (keeping `/model <provider/id>` arguments usable), `Enter` runs and `Esc` dismisses the list before a second `Esc` closes Bro. `/bro` registers main-editor argument completion for `open` and `close` only.
+- Clicking or focusing the Bro composer now routes keys to the real Input (it previously focused a wrapper without input handling, leaving typing dead), `/bro open` re-asserts composer focus if Pi restores the main editor after the command, and closing Bro restores focus to the main editor.
+- Saving `/plan tools` before Plan start now drops a stale session tool override so reopening the picker and the next `/plan start` use the saved defaults instead of an earlier active workflow's selection.
+- `/stereo-view view` only accepts `thinking` and `visual`; `/stereo-view view bro` is rejected with a hint to use `/bro open`. The internal Bro view still opens only through `/bro open`.
+- Removed the main-editor `/bro btw`, `/bro show`, `/bro model`, `/bro mode` and `/bro clear` subcommands, along with the Bro composer `/mode` and `/show` commands. Bro no longer draws show visuals or registers extras, has no full-permission toggle (`full` in `bro-settings.json` is read harmlessly and ignored), and no longer reads or injects `bro-preferences.md` into its ask prompt.
+
 ## 0.3.0 - 2026-12-15
 
 Plan mode is now built in, and its plan is drawn live in the Visual view.

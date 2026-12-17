@@ -16,6 +16,10 @@ export interface ExtraVisual {
   source: Component;
   /** The component that draws it. */
   widget: Component;
+  /** Row label in Activity (defaults to Plan). */
+  label?: string;
+  /** Which extra source owns this visual: plan visuals answer to planChanged. */
+  kind?: "plan";
 }
 
 /** How Activity's document offers the visuals that the Visual view draws. */
@@ -26,8 +30,8 @@ export interface VisualHost {
   number(source: Component): number;
   /** Draw a visual in the Visual view. */
   open(source: Component): void;
-  /** A visual that is not a tool call's result, when the session has one. */
-  extra(): ExtraVisual | undefined;
+  /** Visually drawn extras that are not tool results, in display order. */
+  extras(): readonly ExtraVisual[];
 }
 
 /**

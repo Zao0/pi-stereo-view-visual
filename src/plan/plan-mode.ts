@@ -96,6 +96,7 @@ import {
   type PlanModeSettingsPatch,
   planModeSettingsPath,
   readPlanModeSettings,
+  readSettingsDocument,
   type UpdatePlanModeSettingsOptions,
   updatePlanModeSettings,
 } from "./settings.ts";
@@ -121,6 +122,7 @@ import {
   compareTools,
   filterAvailableSelectedToolNames,
   planModeToolSelection,
+  recommendedDefaultPlanToolNames,
   snapshotPlanModeSelectedNames,
 } from "./tool-selection.ts";
 import { WorkflowMutex, type WorkflowMutexOwner } from "./workflow-mutex.ts";
@@ -404,6 +406,27 @@ export default function planMode(pi: ExtensionAPI, dependencies: InternalPlanMod
     return dependencies.readSettings?.() ?? readPlanModeSettings(explicitPlanModeSettingsPath);
   };
 
+  /**
+   * Persist the recommended allowlist once, on the first settings load that has no explicit list.
+   * Never overwrite an existing (even empty) explicit defaultPlanTools value.
+   */
+  const seedDefaultPlanTools = async () => {
+    try {
+      const path = dependencies.settingsPath ?? planModeSettingsPath();
+      const document = await readSettingsDocument(path);
+      if (document !== undefined && Object.hasOwn(document, "defaultPlanTools")) return;
+      const defaults = recommendedDefaultPlanToolNames(selectableTools());
+      if (defaults.length === 0) return;
+      const update = dependencies.updateSettings ?? updatePlanModeSettings;
+      const updated = await update({ defaultPlanTools: defaults }, {
+        ...(dependencies.settingsPath ? { settingsPath: dependencies.settingsPath } : {}),
+      });
+      settings = { ...settings, defaultPlanTools: updated.defaultPlanTools };
+    } catch {
+      // Seeding is best-effort and must never block startup. The in-memory defaults already apply.
+    }
+  };
+
   const applyPlanModeSettings = async (
     generation: number,
     ctx: ExtensionContext | undefined,
@@ -416,6 +439,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: InternalPlanMod
     }
     if (!showWarnings && loadedSettings.kind === "invalid") return loadedSettings;
     settings = loadedSettings.kind === "loaded" ? loadedSettings.settings : { thinkingLevel: "inherit" };
+    if (showWarnings && !dependencies.readSettings) await seedDefaultPlanTools();
     if (!ctx) return loadedSettings;
     if (!showWarnings) {
       updateUi(ctx);
@@ -2215,18 +2239,28 @@ export default function planMode(pi: ExtensionAPI, dependencies: InternalPlanMod
     const registeredNames = new Set(tools.map((tool) => tool.name));
     const retainedInactiveNames = toolPolicySelectionIsExplicit() ? initiallySelected : new Set<string>();
     const pendingNames = Array.from(retainedInactiveNames).filter((name) => !registeredNames.has(name));
+    const explicitBlockedReason = (name: string) =>
+      name === "edit" || name === "write" || name === "update_plan"
+        ? "Plan mode is read-only"
+        : "Not allowed in Plan mode";
+    const buildChoice = (tool: (typeof tools)[number]): PlanToolChoice => {
+      const selection = planModeToolSelection(tool, activeToolNames, retainedInactiveNames.has(tool.name));
+      const blockedReason = !canSelectToolInPlanMode(tool)
+        ? explicitBlockedReason(tool.name)
+        : selection.disabledReason;
+      return {
+        name: tool.name,
+        label: blockedReason ? (tool.description ?? "No description available") : selection.label,
+        description: selection.description,
+        selected: initiallySelected.has(tool.name) && !selection.disabled,
+        disabled: selection.disabled,
+        ...(blockedReason ? { disabledReason: blockedReason } : {}),
+      };
+    };
+    // Allowed/selectable rows first; policy-blocked and inactive/hidden rows last under "Blocked in Plan".
     const choices: PlanToolChoice[] = [
-      ...tools.map((tool) => {
-        const selection = planModeToolSelection(tool, activeToolNames, retainedInactiveNames.has(tool.name));
-        return {
-          name: tool.name,
-          label: selection.label,
-          description: selection.description,
-          selected: initiallySelected.has(tool.name) && !selection.disabled,
-          disabled: selection.disabled,
-          ...(selection.disabledReason ? { disabledReason: selection.disabledReason } : {}),
-        };
-      }),
+      ...tools.filter((tool) => canSelectToolInPlanMode(tool)).map(buildChoice),
+      ...tools.filter((tool) => !canSelectToolInPlanMode(tool)).map(buildChoice),
       ...pendingNames.map((name) => ({
         name,
         label: `${terminalToolName(name)} — pending`,
@@ -2236,6 +2270,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: InternalPlanMod
         disabledReason: "Not registered yet; Plan mode will not activate it and will resolve it before the first request",
       })),
     ];
+    const defaultToolNames = recommendedDefaultPlanToolNames(tools);
     if (!choices.length) {
       ctx.ui.notify("No tools available", "info");
       return;
@@ -2249,7 +2284,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: InternalPlanMod
           selected: text => theme.fg("accent", theme.bold(text)),
           muted: text => theme.fg("muted", text),
         };
-        const picker = new PlanToolPicker(choices, pickerTheme, (picked) => done(picked), 12);
+        const picker = new PlanToolPicker(choices, pickerTheme, (picked) => done(picked), 12, defaultToolNames);
         return {
           render: (width: number) => picker.render(width),
           invalidate: () => picker.invalidate(),
@@ -2294,6 +2329,12 @@ export default function planMode(pi: ExtensionAPI, dependencies: InternalPlanMod
       settings = await updatePlanModeSettings({ defaultPlanTools: selectedToolNames }, {
         ...(dependencies.settingsPath ? { settingsPath: dependencies.settingsPath } : {}),
       });
+      // Saved defaults are the selection the next workflow starts with. Drop any session override left by an
+      // earlier active workflow, or it would shadow what was just saved when the picker reopens and Plan starts.
+      if (state.selectedToolNames !== undefined || state.selectedToolKeys !== undefined || state.workflowToolPolicy !== undefined) {
+        state = { ...state, selectedToolNames: undefined, selectedToolKeys: undefined, workflowToolPolicy: undefined };
+        persistState();
+      }
       ctx.ui.notify(
         `Saved: ${selectedToolNames.length > 0 ? selectedToolNames.join(", ") : "none"}`,
         "info",

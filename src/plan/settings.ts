@@ -399,6 +399,12 @@ function enqueueMutation<T>(settingsPath: string, mutation: () => Promise<T>): P
   return result;
 }
 
+/** Read the raw settings document without normalizing it, or undefined when missing/invalid. */
+export async function readSettingsDocument(settingsPath: string): Promise<SettingsDocument | undefined> {
+  const snapshot = await readSettingsSnapshot(settingsPath);
+  return snapshot.result.kind === "loaded" ? (snapshot.document ?? {}) : undefined;
+}
+
 async function readSettingsDocumentForUpdate(
   settingsPath: string,
   legacySettingsPath: string | undefined,

@@ -1,11 +1,11 @@
 import path from "node:path";
-import { copyToClipboard, getAgentDir, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { copyToClipboard, getAgentDir, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { backgroundAnsi, Box, Container, isKeyRelease, matchesKey, rgbColor, SettingsList, Text, type OverlayHandle, type SettingItem, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { SteadySettings } from "./steady-settings.ts";
 import { HexInput } from "./hex-input.ts";
 import { SettingInput, type SettingInputTheme } from "./setting-input.ts";
 import { parseHex } from "./turns.ts";
-import { TranscriptLayout } from "./layout.ts";
+import { TranscriptLayout, type BroHost } from "./layout.ts";
 import { TOOL_START_ENTRY, TranscriptTimestamps } from "./timestamps.ts";
 import { HOVER_COLORS, TURN_MIXES, TURN_STRIPES, GO_TO, PI_WINDOWS, defaults, loadPreferences, savePreferences, validAutoPaneHeaderRows, type TurnStripe, type GoTo, type PiWindows, type Preferences } from "./preferences.ts";
 import { beforeFirstFrame } from "./startup.ts";
@@ -14,6 +14,11 @@ import { NestedCalls } from "./nested-calls.ts";
 import { ProblemReporter } from "./report.ts";
 import planMode, { type PlanContentSnapshot } from "./plan/index.ts";
 import { PlanVisualController } from "./plan-visual.ts";
+import { BroController, type BroThreadState } from "./bro/controller.ts";
+import { BroDocument } from "./bro/view.ts";
+import { BroModelPicker, type BroModelChoice } from "./bro/model-picker.ts";
+import { completeBroArguments } from "./bro/command.ts";
+import { readSettings, writeModel } from "./bro/settings.ts";
 
 const DELAYS = [1, 2, 3, 5, 10, 30];
 /**
@@ -73,6 +78,152 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
   const planChanged = (change?: { changed: boolean; focus: boolean }): void => { layout?.planChanged(change); host?.requestRender(); };
   planController.onChange(planChanged);
   planMode(pi, { onPlanContent: (snapshot: PlanContentSnapshot): void => { planController.accept(snapshot); } });
+
+  // Bro stays an on-demand Activity view: nothing Bro-related is created until /bro open.
+  // The controller owns the side thread; the layout draws its card while open.
+  const BRO_THREAD_ENTRY = "pi-stereo-view-visual/bro-thread";
+  type BroRuntime = { controller: BroController; document: BroDocument; unsubscribe: () => void; host: BroHost };
+  let broRuntime: BroRuntime | undefined;
+  let broCtx: ExtensionContext | undefined;
+
+  /** The newest saved thread on the active branch, or undefined before Bro was ever closed there. */
+  const readBroState = (ctx: ExtensionContext): BroThreadState | undefined => {
+    let state: BroThreadState | undefined;
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== "custom" || entry.customType !== BRO_THREAD_ENTRY) continue;
+      if (!entry.data || typeof entry.data !== "object") continue;
+      state = entry.data as BroThreadState;
+    }
+    return state;
+  };
+  /** Save the conversation into a Pi session entry so /bro open restores it later. */
+  const saveBroState = (state: BroThreadState): void => {
+    try { pi.appendEntry(BRO_THREAD_ENTRY, state); } catch { /* shutdown may reject appends */ }
+  };
+
+  /** Close the Bro window, save the thread and release every component the view created. */
+  const closeBro = (): void => {
+    const runtime = broRuntime;
+    if (runtime) saveBroState(runtime.controller.state());
+    layout?.closeBro();
+    if (runtime) {
+      runtime.unsubscribe();
+      runtime.controller.dispose();
+    }
+    broRuntime = undefined;
+    host?.requestRender();
+  };
+
+  /** Pick Bro's own model from the session's available models; Bro never inherits the main window's model. */
+  const pickBroModel = async (ctx: ExtensionContext): Promise<void> => {
+    if (!ctx.hasUI) {
+      ctx.ui.notify("Use /model <provider/id> outside interactive Pi.", "warning");
+      return;
+    }
+    const choices: BroModelChoice[] = ctx.modelRegistry.getAvailable().map(model => ({
+      value: `${model.provider}/${model.id}`,
+      label: model.name ?? model.id,
+      provider: model.provider,
+    }));
+    if (!choices.length) {
+      ctx.ui.notify("No available models to pick for Bro.", "warning");
+      return;
+    }
+    const current = broRuntime ? broRuntime.controller.model() : (await readSettings()).model;
+    const picked = await new Promise<string | undefined>((resolve) => {
+      void ctx.ui.custom<string | undefined>((tui, theme, _keys, done) => {
+        const picker = new BroModelPicker(choices, current || undefined, {
+          title: text => theme.bold(theme.fg("accent", text)),
+          hint: text => theme.fg("dim", text),
+          muted: text => theme.fg("muted", text),
+          selected: text => theme.fg("accent", theme.bold(text)),
+        }, (value) => done(value), 12);
+        return {
+          render: (width: number) => picker.render(width),
+          invalidate: () => picker.invalidate(),
+          handleInput: (data: string) => { picker.handleInput(data); tui.requestRender(); },
+          handleMouse: (event) => picker.handleMouse(event),
+        };
+      }, { overlay: true, overlayOptions: { width: 76, margin: 1 } }).then(resolve, () => resolve(undefined));
+    });
+    if (picked) {
+      if (broRuntime) await broRuntime.controller.setModel(picked);
+      else await writeModel(picked);
+      ctx.ui.notify(`Bro model: ${picked}`, "info");
+    }
+  };
+
+  const setBroModel = async (arg: string, ctx: ExtensionContext): Promise<void> => {
+    const value = arg.trim();
+    if (!value) { await pickBroModel(ctx); return; }
+    const separator = value.indexOf("/");
+    const provider = separator > 0 ? value.slice(0, separator) : "";
+    const id = separator > 0 ? value.slice(separator + 1) : "";
+    if (!provider || !id) {
+      ctx.ui.notify("Use /model <provider/id>, or /model to pick from a list.", "warning");
+      return;
+    }
+    if (!ctx.modelRegistry.find(provider, id)) {
+      ctx.ui.notify(`Unknown model ${value}. Run /model to pick an available model.`, "warning");
+      return;
+    }
+    // Save through the open Bro controller, or directly to bro-settings.json when closed.
+    if (broRuntime) await broRuntime.controller.setModel(value);
+    else await writeModel(value);
+    ctx.ui.notify(`Bro model: ${value}`, "info");
+  };
+
+  /** /clear inside Bro: wipe the thread, save the empty state immediately and keep the window open. */
+  const clearBro = (ctx: ExtensionContext): void => {
+    const runtime = broRuntime;
+    if (!runtime) return;
+    runtime.controller.clear();
+    saveBroState(runtime.controller.state());
+    layout?.setActivityView("bro");
+    layout?.focusBroInput();
+    ctx.ui.notify("Bro cleared", "info");
+  };
+
+  const broSubmit = (input: string): void => {
+    const text = input.trim();
+    const runtime = broRuntime;
+    if (!text || !runtime || !broCtx) return;
+    if (text === "/close" || text === "/exit" || text === "/quit") { closeBro(); return; }
+    if (text === "/clear") { clearBro(broCtx); return; }
+    if (text === "/model") { void pickBroModel(broCtx); return; }
+    if (text.startsWith("/model ")) { void setBroModel(text.slice(7), broCtx); return; }
+    // Removed commands such as /mode and /show, and any unknown slash command, are no-ops.
+    if (text.startsWith("/")) return;
+    void runtime.controller.ask(text, broCtx);
+  };
+
+  /** Create the Bro controller, document and Activity card on first open, restoring the saved thread. */
+  const openBroView = async (ctx: ExtensionContext): Promise<void> => {
+    broCtx = ctx;
+    if (ctx.mode !== "tui" || !layout) {
+      ctx.ui.notify("Bro is available only in interactive Pi.", "warning");
+      return;
+    }
+    if (broRuntime) { layout.openBro(broRuntime.host); return; }
+    const saved = readBroState(ctx);
+    const controller = new BroController();
+    controller.restore({
+      turns: saved?.turns ?? [],
+      ...(saved?.conversationId ? { conversationId: saved.conversationId } : {}),
+    });
+    await controller.refreshModel();
+    const document = new BroDocument(controller, () => currentTheme() as Theme);
+    const unsubscribe = controller.onchange(() => { host?.requestRender(); });
+    const broHost: BroHost = {
+      document,
+      status: () => document.status(),
+      submit: broSubmit,
+      close: () => closeBro(),
+    };
+    broRuntime = { controller, document, unsubscribe, host: broHost };
+    layout.openBro(broHost);
+    host?.requestRender();
+  };
   const openSettings = async (ui: ExtensionContext["ui"]): Promise<void> => {
     if (settingsOpen) return;
     settingsOpen = true;
@@ -348,8 +499,16 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
         void copyToClipboard(text).then(() => ui.notify("Block sent to clipboard.", "info"),
           error => ui.notify("Could not copy block: " + String(error), "error"));
       }, () => pi.getAllTools(), nested, () => nativeEditor.get(tui), problem => problems.show(problem),
-      () => planController.extra());
-    try { ensureLayout(); planChanged({ changed: false, focus: false }); }
+      () => {
+        const plan = planController.extra();
+        return plan ? [plan] : [];
+      });
+    try {
+      ensureLayout();
+      planChanged({ changed: false, focus: false });
+      // A layout rebuilt while Bro is open mounts the existing window again; it never creates one.
+      if (broRuntime) layout.openBro(broRuntime.host);
+    }
     catch (error) {
       layout.dispose();
       layout = undefined;
@@ -368,6 +527,9 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
   });
 
   pi.on("session_start", async (event, ctx) => {
+    broCtx = ctx;
+    // A window that survived a session start only refreshes its saved model; opening it never happens here.
+    if (broRuntime) void broRuntime.controller.refreshModel();
     releaseStartup();
     if (ctx.mode !== "tui") return;
     const early = event.reason === "startup" && earlySession === ctx.sessionManager.getSessionId() && layout !== undefined;
@@ -443,6 +605,13 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
   pi.on("session_compact", (_event, ctx) => { closeSearch(); nested.restore(ctx.sessionManager.getBranch()); timestamps?.reset(); layout?.resetVisuals(); planChanged({ changed: true, focus: false }); });
   pi.on("session_shutdown", async () => {
     releaseStartup();
+    if (broRuntime) {
+      saveBroState(broRuntime.controller.state());
+      broRuntime.unsubscribe();
+      broRuntime.controller.dispose();
+      broRuntime = undefined;
+    }
+    broCtx = undefined;
     nativeEditor.dispose();
     closeSearch();
     unsubscribeInput?.();
@@ -481,7 +650,7 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
         const choice = await ctx.ui.select("Copy a block from the active panel", blocks.map(block => block.label));
         blocks.find(block => block.label === choice)?.copy();
       } else if (action === "help") {
-        ctx.ui.notify("pi-stereo-view-visual: choose icon or text buttons in /stereo-view settings. Buttons: ▣/Combine combines history, ◫/Split separates it, ▤/Rows and ▥/Columns change layout, ↕/↔/Swap exchanges panels, ↗/Maximize and ↙/Restore change panel size, ⌕/Find searches, ⊟/Compact tools and ⊞/Full tools toggle compact tools, ≡/Settings opens settings, ⌃/⌄ hides or restores pane headers, ⧉/Copy copies a block, ⇄/Go to or a click on a block's clock opens the same point in the other panel. /stereo-view copy chooses a block with the keyboard. Ctrl+F searches and PgUp/PgDn scroll the active panel; Ctrl+Alt+Up/Down switches it. Drag the ═ or ║ divider to resize. Use /stereo-view toolbar or /stereo-view headers to toggle either set of controls, or /stereo-view both to toggle both. ◈/Visual shows the visual an extension drew, such as a chart, in place of Activity's tool stream, and ⋯/Thinking returns to it; ‹ and › under the title move between visuals. /stereo-view view <thinking|visual> switches and Ctrl+Alt+V toggles; /stereo-view visual <next|prev|n> picks one. The plan your agent writes with /plan is one of the visuals, live as it is drafted; /plan show focuses it.", "info");
+        ctx.ui.notify("pi-stereo-view-visual: choose icon or text buttons in /stereo-view settings. Buttons: ▣/Combine combines history, ◫/Split separates it, ▤/Rows and ▥/Columns change layout, ↕/↔/Swap exchanges panels, ↗/Maximize and ↙/Restore change panel size, ⌕/Find searches, ⊟/Compact tools and ⊞/Full tools toggle compact tools, ≡/Settings opens settings, ⌃/⌄ hides or restores pane headers, ⧉/Copy copies a block, ⇄/Go to or a click on a block's clock opens the same point in the other panel. /stereo-view copy chooses a block with the keyboard. Ctrl+F searches and PgUp/PgDn scroll the active panel; Ctrl+Alt+Up/Down switches it. Drag the ═ or ║ divider to resize. Use /stereo-view toolbar or /stereo-view headers to toggle either set of controls, or /stereo-view both to toggle both. ◈/Visual shows the visual an extension drew, such as a chart, in place of Activity's tool stream, and ⋯/Thinking returns to it; ‹ and › under the title move between visuals. /stereo-view view <thinking|visual> switches and Ctrl+Alt+V toggles; /stereo-view visual <next|prev|n> picks one. The plan your agent writes with /plan is one of the visuals, live as it is drafted; /plan show focuses it. /bro (or /bro open) opens a Bro window in Activity on demand (nothing Bro-related is loaded until then); /bro close (or Esc) closes it and saves the thread for /bro open. Inside the Bro window, ask in the composer and use /model, /clear or /close; Bro is always conversation-only.", "info");
       } else if (action === "swap") layout.swap();
       else if (action === "width" && /^\d+$/.test(target ?? "")) layout.setWidth(Number(target));
       else if (action === "height" && target === "auto") layout.setHeight(null);
@@ -490,7 +659,11 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
       else if (action === "zoom" && (target === "chat" || target === "activity")) layout.maximize(target);
       else if (action === "view" && (target === undefined || target === "thinking" || target === "visual")) {
         if (target === undefined) layout.toggleActivityView();
-        else layout.setActivityView(target);
+        else if (target === "thinking" || target === "visual") layout.setActivityView(target);
+      } else if (action === "view" && target === "bro") {
+        // The Bro view opens only through /bro open; /stereo-view view never creates or selects it.
+        ctx.ui.notify("Bro opens with /bro open.", "info");
+        return;
       } else if (action === "visual" && (target === "next" || target === "prev" || /^\d+$/.test(target ?? ""))) {
         if (target === "next") layout.stepVisual(1);
         else if (target === "prev") layout.stepVisual(-1);
@@ -503,6 +676,25 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
       }
       ensureLayout();
       await writes;
+    },
+  });
+  pi.registerCommand("bro", {
+    description: "Bro view: /bro (or /bro open) opens · /bro close closes and saves",
+    getArgumentCompletions: (argumentPrefix: string) => completeBroArguments(argumentPrefix),
+    handler: async (args, ctx) => {
+      const text = args.trim();
+      const command = text.toLowerCase();
+      if (command === "close") {
+        const open = broRuntime !== undefined;
+        closeBro();
+        ctx.ui.notify(open ? "Bro closed. /bro open restores the thread." : "Bro is already closed. Use /bro open to open it.", "info");
+        return;
+      }
+      if (command === "" || command === "open") {
+        await openBroView(ctx);
+        return;
+      }
+      ctx.ui.notify("Main editor only has /bro open and /bro close. Use /model /clear /close inside the Bro window.", "info");
     },
   });
   pi.registerShortcut("ctrl+alt+t", { description: "Toggle split history", handler: async () => toggle() });

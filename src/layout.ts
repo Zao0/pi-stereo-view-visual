@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import type { Theme, ToolInfo } from "@earendil-works/pi-coding-agent";
 import {
-  Container, HStack, isViewportTUI, mixColors, MouseRegion, rgbColor, ScrollView, Text, truncateToWidth, visibleWidth, VStack,
+  Container, HStack, Input, isViewportTUI, mixColors, MouseRegion, rgbColor, ScrollView, Text, truncateToWidth, visibleWidth, VStack, wrapTextWithAnsi,
   type Color, type Component, type RgbColor, type ScrollViewOptions, type StackChild, type TUI, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { NativeDocument, type DocumentTurns, type Pane } from "./native.ts";
@@ -12,6 +12,8 @@ import type { TurnMarkSetting, Preferences } from "./preferences.ts";
 import type { TranscriptTimestamps } from "./timestamps.ts";
 import { PANEL_SEARCH_ROWS, PanelSearch, PanelSearchShortcut, type SearchHit } from "./search.ts";
 import { SplitSurface } from "./surface.ts";
+import { BroSlashComposer, type BroComposerTheme } from "./bro/composer.ts";
+import { BRO_SPINNER } from "./bro/spinner.ts";
 import { showsPiWindow } from "./pi-windows.ts";
 import { VisualDocument, visualWidget, type ExtraVisual, type VisualHost } from "./visual.ts";
 import { sameValues } from "./render-cache.ts";
@@ -20,6 +22,28 @@ import type { Problem } from "./report.ts";
 /** The source identity of a visual entry: a tool call's component, or the plan visual's stable source. */
 const sourceOf = (entry: ContentEntry | undefined): Component | undefined =>
   entry === undefined ? undefined : (entry.extra?.source ?? entry.source);
+
+/** What the Bro card's fixed title bar draws. */
+export interface BroStatusLine {
+  model: string;
+  mode: string;
+  running: boolean;
+  seconds: number;
+  /** Spinner glyph index shared with the body's progress line. */
+  frame: number;
+}
+
+/** An on-demand side view in Activity, such as Bro; it exists only while its window is open. */
+export interface BroHost {
+  /** The component drawn as the card's scrollable body. */
+  document: Component;
+  /** The model, mode label and running clock shown in the title bar. */
+  status(): BroStatusLine;
+  /** Submit a question typed in the Bro composer. */
+  submit(text: string): void;
+  /** Close the window, saving the conversation and releasing its components. */
+  close(): void;
+}
 
 type NativeTui = TUI & {
   layoutRoot?: Container;
@@ -193,7 +217,7 @@ class TranscriptRoot extends VStack {
 
 class TranscriptPane extends VStack {
   constructor(private readonly header: Component, private readonly view: ScrollView, private readonly height: () => number,
-    private readonly widgets?: ScrollView, private readonly widgetsVisible: () => boolean = () => false) {
+    private readonly widgets?: Component, private readonly widgetsVisible: () => boolean = () => false) {
     super([
       { component: header, basis: "auto", shrink: 0 },
       { component: view, basis: 0, grow: 1, minSize: 1 },
@@ -238,17 +262,33 @@ export class TranscriptLayout {
   private disposeDocuments?: () => void;
   private activePane: Pane = "chat";
   /** Which view of Activity is in the tree. Like zoom, it lasts for the session only. */
-  private activityView: "thinking" | "visual" = "thinking";
+  private activityView: "thinking" | "visual" | "bro" = "thinking";
   private visualIndex = 0;
   /** The session's visuals, read once per frame and again between events. */
   private frameVisuals?: ContentEntry[];
   /** The newest visual of the previous frame, and whether this history was read at all yet. */
   private visualSeen?: Component;
   private visualTracked = false;
-  /** The plan visual shared with the plan-mode controller; undefined when no plan is present. */
-  private plan?: () => ExtraVisual | undefined;
+  /** Extra visuals shared by the session's controllers (plan); read on every frame. */
+  private extras?: () => readonly ExtraVisual[];
   private readonly searchShortcut = new PanelSearchShortcut();
   private readonly searchRows: Record<Pane, VStack> = { chat: new VStack(), activity: new VStack() };
+  /** The on-demand Bro side view of Activity; absent until /bro open and released by /bro close. */
+  private bro?: BroHost;
+  private broScroll?: ScrollView;
+  private broInput?: Input;
+  /** Focusable wrapper around the Bro Input that adds slash-command suggestions and receives keys. */
+  private broComposer?: BroSlashComposer;
+  private broFocus?: Component | null;
+  private broPane?: Component;
+  private broHeaderPane?: VStack;
+  private broStatusBar?: Component;
+  /** The fixed composer and hints under the Bro body; counted in Activity's minimum height. */
+  private broFooter?: Component;
+  /** One follow-up frame after the Bro body first learns its viewport, so the card's borders fill. */
+  private broBodySized = false;
+  private mountBro?: (bro: BroHost) => void;
+  private updateModels?: () => void;
   private search?: {
     pane: Pane; bar: PanelSearch; document: NativeDocument; view: ScrollView;
     top: number; following: boolean; focus: Component | null;
@@ -288,14 +328,14 @@ export class TranscriptLayout {
     /** Show a problem that stops the split, with a way to report it. */
     private readonly report: (problem: Problem) => void = problem => this.warn("pi-stereo-view-visual " + problem.summary +
       (problem.error === undefined ? "" : ": " + (problem.error instanceof Error ? problem.error.message : String(problem.error)))),
-    plan?: () => ExtraVisual | undefined,
+    extras?: () => readonly ExtraVisual[],
   ) {
-    if (plan) this.plan = plan;
+    if (extras) this.extras = extras;
   }
 
-  /** Share the session's plan visual; undefined when there is no plan to draw. */
-  setPlanVisual(source: (() => ExtraVisual | undefined) | undefined): void {
-    this.plan = source;
+  /** Share the session's extra visuals (plan, ...); undefined when there are none. */
+  setExtras(source: (() => readonly ExtraVisual[]) | undefined): void {
+    this.extras = source;
   }
 
   /** The zoom the split shows: the user's, or Activity while a Pi window maximizes it. */
@@ -516,6 +556,10 @@ export class TranscriptLayout {
       const activityWidth = this.zoom || this.preferences.layout === "rows" ? width : width - chatWidth - 1;
       const chatSearch = this.search?.pane === "chat" ? PANEL_SEARCH_ROWS : 0;
       const activitySearch = this.search?.pane === "activity" ? PANEL_SEARCH_ROWS : 0;
+      // Bro's composer and hints are fixed rows outside its scroll body; reserve them in Activity's minimum.
+      const fixedRows = (pane: Pane, paneWidth: number): number =>
+        pane === "activity" && this.activityView === "bro" && this.broFooter
+          ? this.broFooter.render(Math.max(1, paneWidth)).length : 0;
       const requiredHistory = (chat: number, activity: number): number =>
         this.zoom ? (this.zoom === "chat" ? chat : activity) :
           this.preferences.layout === "columns" ? Math.max(chat, activity) : chat + activity + 1;
@@ -524,7 +568,8 @@ export class TranscriptLayout {
       if (this.preferences.showPaneHeaders === "auto") {
         // A low threshold must not make the split fall back just because headers cannot fit.
         const withHeader = (pane: Pane, label: ButtonStack, paneWidth: number, searchRows: number): number =>
-          paneMinimum(MIN_ROWS, searchRows + label.render(Math.max(1, paneWidth)).length + 1 + Number(hasTopBorder(pane)), searchRows);
+          paneMinimum(MIN_ROWS, searchRows + label.render(Math.max(1, paneWidth)).length + 1 + Number(hasTopBorder(pane)) +
+            fixedRows(pane, paneWidth), searchRows);
         this.autoPaneHeaders = historyHeight >= this.preferences.autoPaneHeaderRows &&
           historyHeight >= requiredHistory(withHeader("chat", chatLabel, chatWidth, chatSearch),
             withHeader("activity", activityLabel, activityWidth, activitySearch));
@@ -533,9 +578,10 @@ export class TranscriptLayout {
       this.automaticHeight = Math.max(minimum, Math.floor(historyHeight / 2));
       const chatHeaderRows = chatHeader.render(Math.max(1, chatWidth)).length;
       const activityHeaderRows = shownActivityHeader().render(Math.max(1, activityWidth)).length;
+      const activityChromeRows = activityHeaderRows + fixedRows("activity", activityWidth);
       this.chatHeaderHeight = chatHeaderRows - chatSearch;
       const chatMin = paneMinimum(minimum, chatHeaderRows, chatSearch);
-      const activityMin = paneMinimum(minimum, activityHeaderRows, activitySearch);
+      const activityMin = paneMinimum(minimum, activityChromeRows, activitySearch);
       const minimumWidth = !this.zoom && this.preferences.layout === "columns" ? MIN_CHAT + MIN_ACTIVITY + 1 : MIN_CHAT;
       // A Pi window shown in combined history counts as not fitting: Pi's own history and dock take the screen.
       const fits = !combinedWindow && width >= minimumWidth && historyHeight >= requiredHistory(chatMin, activityMin);
@@ -557,7 +603,8 @@ export class TranscriptLayout {
             historyHeight - 1 - Math.min(chatLimit, Math.max(chatMin, chatPane.render(width).length));
           // Do not clip opaque interactive surfaces: their own wheel handlers may consume scrolling.
           // If the entire surface cannot fit, leave Pi's original dock available instead.
-          const budget = Math.max(0, activityHeight - shownActivityHeader().render(widgetWidth).length);
+          const budget = Math.max(0, activityHeight - shownActivityHeader().render(widgetWidth).length -
+            fixedRows("activity", widgetWidth));
           if (surfaceTree.render(widgetWidth).length > budget) {
             projectSurface = false;
             this.fallback = true;
@@ -694,7 +741,134 @@ export class TranscriptLayout {
     ]);
     const visualPane = new TranscriptPane(visualHeader, this.visual!, () => historyHeight,
       surfaceView, () => projectSurface && surfacePresent());
-    const shownActivityHeader = (): VStack => this.activityView === "visual" ? visualHeader : activityHeader;
+    // The Bro window owns its chrome only while it is open: the scroll view, composer, card borders and
+    // fixed footer are created by mountBro and dropped again by closeBro.
+    const cardRow = (line: string, inner: number): string => {
+      const fitted = truncateToWidth(line, inner, "…");
+      return this.theme().fg("border", "│") + " " + fitted +
+        " ".repeat(Math.max(0, inner - visibleWidth(fitted))) + " " + this.theme().fg("border", "│");
+    };
+    const ruleRow = (left: string, right: string): Component => ({
+      render: width => [this.theme().fg("border", left + "─".repeat(Math.max(0, width - 2)) + right)],
+      invalidate: () => {},
+    });
+    const mountBro = (bro: BroHost): void => {
+      if (this.broScroll) return;
+      const border = (text: string): string => this.theme().fg("border", text);
+      const widthSafe = (line: string, inner: number): string => {
+        const fitted = truncateToWidth(line, inner, "…");
+        return fitted + " ".repeat(Math.max(0, inner - visibleWidth(fitted)));
+      };
+      const body: Component = {
+        render: width => {
+          const inner = Math.max(1, width - 4);
+          const rows = bro.document.render(inner).map(line => cardRow(line, inner));
+          // Keep the card's side borders down to the composer even when the transcript is short.
+          const viewport = this.broScroll?.viewportHeight ?? 0;
+          if (viewport > 0) while (rows.length < viewport) rows.push(cardRow("", inner));
+          else if (!this.broBodySized) {
+            // The first frame lays the ScrollView out after this render; one more frame fills the card.
+            this.broBodySized = true;
+            queueMicrotask(() => this.host?.requestRender());
+          }
+          return rows;
+        },
+        invalidate: () => bro.document.invalidate?.(),
+        handleMouse: event => bro.document.handleMouse?.(event),
+      };
+      const scroll = new PanelScrollView(body, { ...scrollOptions }, () => this.activate("activity"),
+        () => this.activityView === "bro" && this.searchPane() === "activity");
+      this.broScroll = scroll;
+      const input = new Input({ prompt: "> ", placeholder: "Ask Bro…" });
+      this.broInput = input;
+      input.onSubmit = (value: string) => {
+        const text = value.trim();
+        input.setValue("");
+        if (text) { this.activate("activity"); this.bro?.submit(text); }
+      };
+      input.onEscape = () => this.bro?.close();
+      const composerTheme: BroComposerTheme = {
+        selected: text => this.theme().fg("accent", this.theme().bold(text)),
+        description: text => this.theme().fg("dim", text),
+        hint: text => this.theme().fg("dim", text),
+      };
+      const composer = new BroSlashComposer(input, () => composerTheme, cardRow);
+      this.broComposer = composer;
+      const hint = "Enter send · Esc close · ↑↓/PgUp/PgDn scroll · /model /clear /close";
+      const slashHint = "↑↓ choose · Tab complete · Enter run · Esc dismiss";
+      const hintRow: Component = {
+        render: width => {
+          const inner = Math.max(1, width - 4);
+          const text = composer.suggestions().length > 0 ? slashHint : hint;
+          return wrapTextWithAnsi(this.theme().fg("dim", text), inner).map(line => cardRow(line, inner));
+        },
+        invalidate: () => {},
+      };
+      // The card's title bar: Bro, its own model, the conversation-only label, the running clock and hidden rows.
+      const statusBar: Component = {
+        render: width => {
+          let status: BroStatusLine = { model: "", mode: "", running: false, seconds: 0, frame: 0 };
+          try { status = bro.status(); } catch { /* the controller was released */ }
+          const theme = this.theme();
+          const inner = Math.max(1, width - 4);
+          const contentHeight = Math.max(0, Number(Reflect.get(scroll, "contentHeight")) || 0);
+          const viewport = scroll.viewportHeight;
+          const top = Math.min(scroll.scrollTop, Math.max(0, contentHeight - viewport));
+          const above = contentHeight > viewport ? Math.max(0, top) : 0;
+          const below = contentHeight > viewport ? Math.max(0, contentHeight - viewport - top) : 0;
+          const scrollInfo = above || below ? theme.fg("dim", ` · ↑${above} ↓${below}`) : "";
+          const spinner = BRO_SPINNER[status.frame % BRO_SPINNER.length];
+          const running = status.running ? theme.fg("accent", theme.bold(` · ${spinner} Working… ${status.seconds}s`)) : "";
+          const title = theme.fg("accent", theme.bold("Bro"));
+          // Reserve room for the running clock first, so narrow cards trim the model/mode labels instead of
+          // clipping the spinner or its elapsed seconds; the scroll hint is added only when it still fits.
+          let labelRoom = Math.max(0, inner - visibleWidth(title) - visibleWidth(running));
+          let labels = "";
+          for (const label of [status.model ? " · " + status.model : "", status.mode ? " · " + status.mode : ""]) {
+            if (!label) continue;
+            const labelWidth = visibleWidth(label);
+            if (labelWidth <= labelRoom) {
+              labels += theme.fg("dim", label);
+              labelRoom -= labelWidth;
+            } else if (!labels && labelRoom > 0) {
+              labels += theme.fg("dim", truncateToWidth(label, labelRoom, "…"));
+              labelRoom = 0;
+            }
+          }
+          let content = title + labels;
+          if (running && visibleWidth(content) + visibleWidth(running) <= inner) content += running;
+          if (scrollInfo && visibleWidth(content) + visibleWidth(scrollInfo) <= inner) content += scrollInfo;
+          content = truncateToWidth(content, inner, "…");
+          const fill = "─".repeat(Math.max(0, inner - visibleWidth(content)));
+          return [border("┌─") + content + border(fill + "─┐")];
+        },
+        invalidate: () => {},
+      };
+      const footer = new VStack([
+        ...(surfaceView ? [{ component: surfaceView, basis: "auto" as const, shrink: 0,
+          visible: () => projectSurface && surfacePresent() }] : []),
+        { component: ruleRow("├", "┤"), basis: "auto", shrink: 0 },
+        { component: composer, basis: "auto", shrink: 0 },
+        { component: hintRow, basis: "auto", shrink: 0 },
+        { component: ruleRow("└", "┘"), basis: "auto", shrink: 0 },
+      ]);
+      const header = new VStack([
+        { component: activityLine, basis: 1, shrink: 0, visible: () => this.paneHeadersVisible && hasTopBorder("activity") },
+        { component: activityLabel, basis: "auto", shrink: 0, visible: () => this.paneHeadersVisible },
+        { component: activityLine, basis: 1, shrink: 0, visible: () => this.paneHeadersVisible },
+        { component: statusBar, basis: "auto", shrink: 0 },
+        { component: this.searchRows.activity, basis: "auto", shrink: 0, visible: () => this.search?.pane === "activity" },
+      ]);
+      this.broStatusBar = statusBar;
+      this.broFooter = footer;
+      this.broHeaderPane = header;
+      this.broPane = new TranscriptPane(header, scroll, () => historyHeight, footer, () => true);
+    };
+    this.mountBro = mountBro;
+    const shownActivityHeader = (): VStack =>
+      this.activityView === "visual" ? visualHeader : this.activityView === "bro" && this.broHeaderPane ? this.broHeaderPane : activityHeader;
+    const activityPaneFor = (): Component =>
+      this.activityView === "visual" ? visualPane : this.activityView === "bro" && this.broPane ? this.broPane : activityPane;
     const divider = (axis: "columns" | "rows"): Component => new MouseRegion(memoized(width => [width, host.terminal.rows, this.theme()],
       width => axis === "columns" ?
         Array.from({ length: host.terminal.rows }, () => this.theme().fg("dim", "║")) :
@@ -739,7 +913,7 @@ export class TranscriptLayout {
           minSize: minimum, shrink: axis === "columns" ? 1 : 0,
         };
         const activityEntry = {
-          component: this.activityView === "visual" ? visualPane : activityPane, basis: axis === "columns" ? 0 : "auto" as const,
+          component: activityPaneFor(), basis: axis === "columns" ? 0 : "auto" as const,
           grow: axis === "columns" ? 1 : 0, minSize: axis === "columns" ? MIN_ACTIVITY : minimum,
         };
         const first = this.preferences.side === "left" ? chatEntry : activityEntry;
@@ -749,11 +923,12 @@ export class TranscriptLayout {
         stack.addChild(second.component, second);
       }
     };
+    if (this.bro) this.mountBro(this.bro);
     this.rebuild();
     const surface = new SplitSurface(host, {
       model: () => {
         const zoom = this.zoom;
-        if (zoom) return { component: zoom === "chat" ? chatPane : this.activityView === "visual" ? visualPane : activityPane,
+        if (zoom) return { component: zoom === "chat" ? chatPane : activityPaneFor(),
           fill: false, minSize: this.minimumPaneHeight() };
         return this.preferences.layout === "columns" ? { component: columns, fill: true, minSize: 1 } : { component: rows, fill: false, minSize: 1 };
       },
@@ -773,7 +948,10 @@ export class TranscriptLayout {
         leave: () => this.setHover(0),
       },
     });
-    surface.setModels([columns, rows, activityPane, visualPane, chatPane]);
+    const updateModels = (): void =>
+      surface.setModels([columns, rows, activityPane, visualPane, ...(this.broPane ? [this.broPane] : []), chatPane]);
+    updateModels();
+    this.updateModels = updateModels;
     this.surface = surface;
     const mounted = new TranscriptRoot([
       { component: toolbar, basis: "auto", shrink: 0, visible: () => {
@@ -858,7 +1036,7 @@ export class TranscriptLayout {
     if (!target || !this.searchPane() || this.piWindow) return;
     const pane: Pane = from === "chat" ? "activity" : "chat";
     // Activity's point of history is in the tool stream, which the Visual view replaces.
-    if (pane === "activity" && this.activityView === "visual") this.setActivityView("thinking");
+    if (pane === "activity" && this.activityView !== "thinking") this.setActivityView("thinking");
     if (this.preferences.zoom) {
       this.preferences.zoom = null;
       this.changed(false);
@@ -916,8 +1094,8 @@ export class TranscriptLayout {
     const host = this.host;
     const document = this.documents?.[pane];
     const view = pane === "chat" ? this.chat : this.activity;
-    // Search runs over the tool stream, which the Visual view replaces.
-    if (pane === "activity" && this.activityView === "visual") this.setActivityView("thinking");
+    // Search runs over the tool stream, which the Visual and Bro views replace.
+    if (pane === "activity" && this.activityView !== "thinking") this.setActivityView("thinking");
     if (!host || !document || !view || !this.searchPane() || !this.canFocusSearch()) return false;
     if (this.search?.pane === pane) {
       this.search.bar.focus();
@@ -1206,7 +1384,7 @@ export class TranscriptLayout {
 
   /** The scroll view Activity shows now: the tool stream or the Visual view. */
   private activityScroll(): ScrollView | undefined {
-    return this.activityView === "visual" ? this.visual : this.activity;
+    return this.activityView === "visual" ? this.visual : this.activityView === "bro" ? this.broScroll : this.activity;
   }
 
   /** The session's visuals: read once per frame while one is laid out, and again between events. */
@@ -1216,16 +1394,15 @@ export class TranscriptLayout {
     this.followVisual(visuals);
   }
 
-  /** Tool-result visuals, plus the plan visual at the end whenever plan mode has content. */
+  /** Tool-result visuals, plus the session's extra visuals (plan) at the end. */
   private allVisuals(): ContentEntry[] {
     const visuals = this.index?.visuals() ?? [];
-    const extra = this.plan?.();
-    if (!extra) return visuals;
-    const entry: ContentEntry = {
-      source: extra.source, owner: extra.source, component: extra.source, kind: "tool", spacing: [], compact: false,
-      search: () => ({ label: "Plan", text: "" }), extra,
-    };
-    return [...visuals, entry];
+    const extras = this.extras?.() ?? [];
+    if (!extras.length) return visuals;
+    return [...visuals, ...extras.map(extra => ({
+      source: extra.source, owner: extra.source, component: extra.source, kind: "tool" as const, spacing: [], compact: false,
+      search: () => ({ label: extra.label ?? "Plan", text: "" }), extra,
+    }))];
   }
 
   private visualList(): ContentEntry[] {
@@ -1246,7 +1423,7 @@ export class TranscriptLayout {
         const index = this.visualList().findIndex(entry => sourceOf(entry) === source);
         if (index >= 0) this.showVisual(index);
       },
-      extra: () => this.plan?.(),
+      extras: () => this.extras?.() ?? [],
     };
   }
 
@@ -1269,8 +1446,11 @@ export class TranscriptLayout {
     this.visualIndex = index < 0 ? visuals.length - 1 : index;
     this.visual?.scrollTo(0, { disableFollow: true });
     if (!this.preferences.visualAutoShow || this.activityView === "visual") return;
+    // Leaving Bro detaches its composer, so focus must go back to the editor (or the panel) after the rebuild.
+    const wasBro = this.activityView === "bro";
     this.activityView = "visual";
     this.rebuild();
+    if (wasBro) this.restoreBroFocus();
     // The stream's search and its highlights are not in the Visual view.
     if (this.search?.pane === "activity") this.closeSearch(false);
   }
@@ -1287,34 +1467,128 @@ export class TranscriptLayout {
    * put unless the Visual view is already open.
    */
   planChanged(change: { changed: boolean; focus: boolean } = { changed: true, focus: false }): void {
+    this.extraChanged(change);
+  }
+
+  private extraChanged(change: { changed: boolean; focus: boolean }): void {
     this.readVisuals();
     const list = this.visualList();
-    const index = list.findIndex(entry => entry.extra !== undefined);
+    // History and tool visuals have no extra and come before the extras: only the plan extra counts.
+    const index = list.findIndex(entry => entry.extra !== undefined && (entry.extra.kind ?? "plan") === "plan");
     if (index < 0) { this.changed(false); return; } // cleared: readVisuals already clamped the index
     if (!change.changed && !change.focus) { this.changed(false); return; }
     this.visualIndex = index;
     this.visual?.scrollTo(0, { disableFollow: true });
-    if ((change.focus || this.preferences.visualAutoShow) || this.activityView === "visual") {
+    if (change.focus || this.preferences.visualAutoShow || this.activityView === "visual") {
       if (this.activityView !== "visual") {
+        const wasBro = this.activityView === "bro";
         this.activityView = "visual";
         this.activate("activity");
+        if (wasBro) this.restoreBroFocus();
         if (this.search?.pane === "activity") this.closeSearch(false);
       }
       this.changed(false);
     } else this.host?.requestRender();
   }
 
-  /** Show Activity's tool stream or its Visual view; the other leaves the tree, as a zoomed-out panel does. */
-  setActivityView(view: "thinking" | "visual"): void {
+  /**
+   * Mount Bro's card, composer and scroll view in Activity and bring the view up. Nothing Bro-related is
+   * allocated before this call: the controller and document are created by the command that opens it.
+   */
+  openBro(host: BroHost): void {
+    this.bro = host;
+    // A layout that is not attached yet mounts when attach() builds its chrome.
+    if (!this.host) { this.activityView = "bro"; return; }
+    const target = this.host;
+    const previousFocus = target.getFocusedComponent();
+    this.mountBro?.(host);
+    if (!this.broScroll) return;
+    this.updateModels?.();
+    this.rebuild();
+    if (this.activityView === "bro") {
+      this.activate("activity");
+      if (this.canFocusBro()) this.focusBroInput();
+      target.requestRender();
+    } else this.setActivityView("bro");
+    // Pi can hand focus back to the main editor right after a slash command; re-assert the Bro composer once the
+    // command/UI turn settles, but only while focus is still where it was before Bro opened (never steal a choice).
+    void setImmediate().then(() => {
+      if (this.host !== target || this.bro !== host || this.activityView !== "bro") return;
+      const focused = target.getFocusedComponent();
+      if (focused === this.broComposer || focused === this.broInput) return;
+      if (focused !== previousFocus) return;
+      if (this.canFocusBro()) this.focusBroInput();
+    });
+  }
+
+  /** Unmount Bro's card, composer and scroll view and leave the view; the caller saves the thread first. */
+  closeBro(): void {
+    if (this.activityView === "bro") this.setActivityView("thinking");
+    else if (this.broInput && (this.host?.getFocusedComponent() === this.broInput ||
+      this.host?.getFocusedComponent() === this.broComposer)) this.restoreBroFocus();
+    this.broScroll?.setScrollbar("hidden");
+    this.bro = undefined;
+    this.broScroll = undefined;
+    this.broInput = undefined;
+    this.broComposer = undefined;
+    this.broPane = undefined;
+    this.broHeaderPane = undefined;
+    this.broStatusBar = undefined;
+    this.broFooter = undefined;
+    this.broBodySized = false;
+    this.broFocus = undefined;
+    this.updateModels?.();
+    this.rebuild();
+    this.host?.requestRender();
+  }
+
+  /** Show Activity's tool stream, Visual view or Bro side view. */
+  setActivityView(view: "thinking" | "visual" | "bro"): void {
     if (this.activityView === view) return;
+    if (view === "bro" && !this.broScroll) return;
+    const wasBro = this.activityView === "bro";
     this.activityView = view;
     this.activate("activity");
     if (view === "visual" && this.search?.pane === "activity") this.closeSearch();
+    if (view === "bro") {
+      if (this.canFocusBro()) this.focusBroInput();
+    } else if (wasBro) this.restoreBroFocus();
     this.changed(false);
   }
 
   toggleActivityView(): void {
     this.setActivityView(this.activityView === "visual" ? "thinking" : "visual");
+  }
+
+  /** Whether the split actually paints the Activity pane, where Bro's composer lives. */
+  private canFocusBro(): boolean {
+    // Pi's own window replaces the panes, and a combined or zoomed chat layout never paints Activity.
+    return this.searchPane() === "activity" && !this.piWindow;
+  }
+
+  /** Put the keyboard in the Bro composer (or leave it back in the editor). */
+  focusBroInput(): void {
+    const host = this.host;
+    const input = this.broInput;
+    if (!host || !input) return;
+    const target = this.broComposer ?? input;
+    const focused = host.getFocusedComponent();
+    // Remember the real previous owner; never capture the composer/Input itself, so restoring cannot strand focus.
+    if (focused !== target && focused !== input) this.broFocus = focused;
+    host.setFocus(target);
+    host.requestRender();
+  }
+
+  restoreBroFocus(): void {
+    const host = this.host;
+    if (!host || !this.broInput) return;
+    const target = this.broComposer ?? this.broInput;
+    const focused = host.getFocusedComponent();
+    if (focused !== target && focused !== this.broInput) return;
+    const previous = this.broFocus && this.broFocus !== target && this.broFocus !== this.broInput
+      ? this.broFocus : undefined;
+    host.setFocus(previous ?? this.getEditor() ?? null);
+    host.requestRender();
   }
 
   /** Draw one of the session's visuals, counting from the first, in the Visual view. */
@@ -1344,6 +1618,7 @@ export class TranscriptLayout {
     const host = this.host;
     this.activity?.setScrollbar("hidden");
     this.visual?.setScrollbar("hidden");
+    this.broScroll?.setScrollbar("hidden");
     this.chat?.setScrollbar("hidden");
     if (host && host.layoutRoot === this.mounted) host.setLayoutRoot(this.original);
     this.host?.requestRender();
@@ -1352,6 +1627,18 @@ export class TranscriptLayout {
     this.original = undefined;
     this.activity = undefined;
     this.visual = undefined;
+    this.bro = undefined;
+    this.broScroll = undefined;
+    this.broInput = undefined;
+    this.broComposer = undefined;
+    this.broPane = undefined;
+    this.broHeaderPane = undefined;
+    this.broStatusBar = undefined;
+    this.broFooter = undefined;
+    this.broBodySized = false;
+    this.broFocus = undefined;
+    this.updateModels = undefined;
+    this.activityView = "thinking";
     this.chat = undefined;
     this.frameVisuals = undefined;
     this.resetVisuals();

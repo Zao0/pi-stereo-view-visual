@@ -169,8 +169,8 @@ export class NativeDocument extends Container {
   private readonly clockOwners = new WeakMap<Component, Component>();
   private readonly compactBlocks = new Map<Component, CompactMessage>();
   private readonly visualRows = new WeakMap<Component, CompactTool>();
-  /** The plan visual's segment source while the plan is drawn at the end of Activity. */
-  private extraSegment?: Component;
+  /** Extra visual segment sources drawn at the end of Activity (plan, ...). */
+  private extraSegments = new Set<Component>();
   private readonly positions = new Map<Component, { row: number; lines: readonly string[]; clock?: SearchClock; excerptRow?: number }>();
   private excerpt?: SearchHit;
   private searchAnchor?: SearchHit;
@@ -534,11 +534,13 @@ export class NativeDocument extends Container {
     return row;
   }
 
-  /** Activity's row for a non-tool visual, such as the plan; it is not an index entry, so it always opens. */
-  private extraVisualRow(): CompactTool | undefined {
-    if (!this.visuals || this.pane !== "activity") return undefined;
-    const extra = this.visuals.extra();
-    return extra ? this.visualRowFor(extra.source, "Plan", false) : undefined;
+  /** Activity's rows for non-tool visuals, such as the plan; they always open. */
+  private extraVisualRows(): { extra: import("./visual.ts").ExtraVisual; row: CompactTool }[] {
+    if (!this.visuals || this.pane !== "activity") return [];
+    return this.visuals.extras().map(extra => ({
+      extra,
+      row: this.visualRowFor(extra.source, extra.label ?? "Plan", false),
+    }));
   }
   private indent(component: Component, depth: number, body = false): Component {
     if (!depth) return component;
@@ -948,20 +950,18 @@ export class NativeDocument extends Container {
       order.push(segment);
       row += segment.lines.length;
     }
-    // Activity ends with a row for a non-tool visual, such as the plan drawn by plan mode.
-    const extra = this.extraVisualRow();
-    if (!extra) {
-      // The plan visual left the history: drop its stale segment so the map does not keep a row nobody draws.
-      const stale = this.extraSegment;
-      if (stale !== undefined) { this.segments.delete(stale); this.extraSegment = undefined; }
-    } else {
-      this.extraSegment = this.visuals!.extra()!.source;
+    // Activity ends with one row per non-tool visual, such as the plan.
+    const extraRows = this.extraVisualRows();
+    const liveExtras = new Set(extraRows.map(entry => entry.extra.source));
+    for (const source of [...this.extraSegments]) {
+      if (!liveExtras.has(source)) { this.segments.delete(source); this.extraSegments.delete(source); }
     }
-    if (extra) {
-      const extraSource = this.visuals!.extra()!.source;
+    for (const { extra, row: extraRow } of extraRows) {
+      const extraSource = extra.source;
+      this.extraSegments.add(extraSource);
       let segment = this.segments.get(extraSource);
       let lines: string[];
-      const components: Component[] = [extra];
+      const components: Component[] = [extraRow];
       const visibleIn = visibleBlock;
       if (visibleBlock) components.unshift(new Spacer(1));
       const rendered = components.flatMap(child => child.render(width));
