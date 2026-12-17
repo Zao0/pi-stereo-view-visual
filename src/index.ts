@@ -1,4 +1,5 @@
 import path from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { copyToClipboard, getAgentDir, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { backgroundAnsi, Box, Container, isKeyRelease, matchesKey, rgbColor, SettingsList, Text, type OverlayHandle, type SettingItem, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { SteadySettings } from "./steady-settings.ts";
@@ -19,6 +20,7 @@ import { BroDocument } from "./bro/view.ts";
 import { BroModelPicker, type BroModelChoice } from "./bro/model-picker.ts";
 import { completeBroArguments } from "./bro/command.ts";
 import { readSettings, writeModel } from "./bro/settings.ts";
+import openui from "./openui/pi/extension.ts";
 
 const DELAYS = [1, 2, 3, 5, 10, 30];
 /**
@@ -43,8 +45,28 @@ const shownValue = (id: string, value: string): string => SHOWN_VALUES[id]?.[val
 const savedValue = (id: string, shown: string): string =>
   Object.entries(SHOWN_VALUES[id] ?? {}).find(([, label]) => label === shown)?.[0] ?? shown;
 
+/** A separately installed pi-openui registers the same render_widget/openui_draw tools and would conflict with the embedded engine. */
+function externalOpenUIInstalled(): boolean {
+  const listed = (file: string): string[] => {
+    try {
+      const data = JSON.parse(readFileSync(file, "utf8"));
+      return Array.isArray(data?.packages) ? data.packages.map((p: unknown) => (typeof p === "string" ? p : JSON.stringify(p))) : [];
+    } catch {
+      return [];
+    }
+  };
+  const packages = [...listed(path.join(getAgentDir(), "settings.json")), ...listed(path.join(process.cwd(), ".pi", "settings.json"))];
+  if (packages.some((entry) => entry.includes("pi-openui"))) return true;
+  return existsSync(path.join(getAgentDir(), "npm", "node_modules", "pi-openui", "package.json"));
+}
+
 /** Split native fullscreen history without changing message content or the input dock. */
 export default async function transcript(pi: ExtensionAPI): Promise<void> {
+  // The OpenUI engine (render_widget, charts, diagrams, gallery) lives inside this plugin unless a separate
+  // pi-openui is installed, which would conflict on the same tool names.
+  const embeddedOpenUI = !externalOpenUIInstalled();
+  if (embeddedOpenUI) openui(pi);
+  let openuiNoticeShown = false;
   let layout: TranscriptLayout | undefined;
   let host: TUI | undefined;
   let timestamps: TranscriptTimestamps | undefined;
@@ -532,6 +554,10 @@ export default async function transcript(pi: ExtensionAPI): Promise<void> {
     if (broRuntime) void broRuntime.controller.refreshModel();
     releaseStartup();
     if (ctx.mode !== "tui") return;
+    if (!embeddedOpenUI && !openuiNoticeShown) {
+      openuiNoticeShown = true;
+      ctx.ui.notify("pi-openui is installed separately, so pi-stereo-view-visual uses it instead of its embedded engine. Remove the separate pi-openui package to use the embedded one.", "info");
+    }
     const early = event.reason === "startup" && earlySession === ctx.sessionManager.getSessionId() && layout !== undefined;
     earlySession = undefined;
     if (!early) {

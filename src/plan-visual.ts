@@ -169,8 +169,8 @@ type OpenUI = {
 let openuiPromise: Promise<OpenUI | undefined> | undefined;
 function loadOpenUI(): Promise<OpenUI | undefined> {
   openuiPromise ??= Promise.all([
-    import("pi-openui/src/lang/library.ts"),
-    import("pi-openui/src/pi/widget.ts"),
+    import("./openui/lang/library.ts"),
+    import("./openui/pi/widget.ts"),
   ]).then(([library, widget]) => ({
     compile: library.compile as OpenUI["compile"],
     OpenUIWidget: widget.OpenUIWidget as OpenUI["OpenUIWidget"],
