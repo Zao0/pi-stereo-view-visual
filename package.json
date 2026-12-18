@@ -1,6 +1,6 @@
 {
   "name": "pi-stereo-view-visual",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "description": "Split Pi's conversation from tool output and agent activity, with a Visual view for widgets drawn by extension tool calls.",
   "license": "MIT",

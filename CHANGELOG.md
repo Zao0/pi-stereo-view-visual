@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0 - 2026-12-18
+
+The OpenUI drawing engine is now part of this plugin, and the existing charts read better.
+
+### Added
+
+- The OpenUI engine (`pi-openui` 0.5.0, MIT) is embedded under `src/openui`: `render_widget`, `openui_draw`, the OpenUI Lang compiler, all components and the `/openui-*` commands ship with this plugin, so a separate `pi-openui` install is no longer needed. If a separate `pi-openui` package is installed, this plugin detects it and leaves the drawing tools to it instead of conflicting on the same tool names.
+- Plan visuals now compile and render with the embedded engine.
+
+### Changed
+
+- **LineChart, AreaChart and RadarChart**: the y axis shows nice ticks (up to five) with one shared number format (`k`/`M` suffixes, trimmed trailing zeros); faint dotted grid lines mark the ticks; crossing series keep the colour of the series with the most dots in a Braille cell instead of the last one drawn; legends wrap when they do not fit.
+- **PieChart**: the full disc can grow to 28 columns (from 24), and percentages use the largest-remainder method so they total 100%.
+- **BarChart**: horizontal bars use eighth blocks at their ends and right-align their value labels.
+
 ## 0.4.0 - 2026-12-15
 
 Bro is an on-demand window inside Activity, opened only when you ask for it.

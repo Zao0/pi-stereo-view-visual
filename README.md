@@ -109,7 +109,7 @@ Split history needs Pi's **fullscreen** TUI mode. Set it in `/settings`, or star
 pi --tui-mode fullscreen
 ```
 
-Visuals need [pi-openui](https://pi.dev/packages/pi-openui) installed. Requires Node.js 22.19 or newer.
+The OpenUI drawing engine (charts, diagrams, tables, tabs and the `/openui-*` commands) is built in, so no separate [pi-openui](https://pi.dev/packages/pi-openui) package is needed. If you already installed `pi-openui` separately, remove it so this plugin's embedded engine can take over. Requires Node.js 22.19 or newer.
 
 ## Everyday use
 
@@ -199,13 +199,13 @@ Shortcuts: `Ctrl+Alt+T` split, `Ctrl+Alt+S` swap, `Ctrl+Alt+V` switch Activity b
 - Pi 1.6.0 or newer. Tested against 1.10.0.
 - Node.js 22.19 or newer.
 - A terminal that supports fullscreen TUI mode.
-- [pi-openui](https://pi.dev/packages/pi-openui) for rich Visual views (charts, tabs); plans also render as plain Markdown without it.
+- The embedded OpenUI engine provides the rich Visual views (charts, diagrams, tables, tabs); remove any separate `pi-openui` package so the embedded engine is used.
 - Also tested with [Pi-Bolt](https://github.com/opensec-git/Pi-Bolt) 1.1.7.
 - Regex search needs `ripgrep`.
 
 ## About this fork
 
-`pi-stereo-view-visual` is an independent fork of [`pi-stereo-view`](https://github.com/alexshpunt/pi-stereo-view) by **Alexander Shpuntenko**, maintained by [Zao0](https://github.com/Zao0). The split view, compact tools, turn colours, search, copying and settings are his work. The Visual view, the `openui-visuals` skill and the screenshots are this fork's additions.
+`pi-stereo-view-visual` is an independent fork of [`pi-stereo-view`](https://github.com/alexshpunt/pi-stereo-view) by **Alexander Shpuntenko**, maintained by [Zao0](https://github.com/Zao0). The split view, compact tools, turn colours, search, copying and settings are his work. The Visual view, the `openui-visuals` skill, the embedded OpenUI engine, the chart rendering improvements and the screenshots are this fork's additions.
 
 Both packages register the same `/stereo-view` command and the same shortcuts, so **install only one of them**. The upstream package remains the right choice if you do not need the Visual view.
 
