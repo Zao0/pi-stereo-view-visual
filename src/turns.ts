@@ -46,7 +46,7 @@ export interface TurnMix {
 /** Default strengths, as the settings default to; without `hoverColor` the hover layer takes the turn's hue. */
 export const DEFAULT_MIX: TurnMix = { clock: 10, stripe: 20, background: 8, hover: 10 };
 
-const palettes = new WeakMap<Theme, { background?: RgbColor; mix: TurnMix; colors: Map<string, TurnColor[]> }>();
+const palettes = new WeakMap<Theme, { background?: RgbColor; mix: TurnMix; colors: Map<string, TurnColor[]>; appearance: string; mode: TerminalColorMode; tokens: unknown }>();
 
 const sameRgb = (a: RgbColor | undefined, b: RgbColor | undefined): boolean =>
   a === b || (a !== undefined && b !== undefined && a.r === b.r && a.g === b.g && a.b === b.b);
@@ -75,10 +75,15 @@ function layered(base: RgbColor, parts: readonly { color: RgbColor; share: numbe
 export function turnColor(theme: Theme, turn: number, background?: RgbColor, mix: TurnMix = DEFAULT_MIX,
   layers: TurnLayers = NO_LAYERS): TurnColor | undefined {
   if (turn <= 0) return undefined;
+  const appearance = Reflect.get(theme, "appearance") === "light" ? "light" : "dark";
+  const mode = theme.getColorMode();
+  // Interactive Pi may hold a stable Proxy while its current theme changes behind it.
+  const tokens = theme.colors;
   let palette = palettes.get(theme);
-  if (!palette || palette.background !== background || palette.mix.clock !== mix.clock || palette.mix.stripe !== mix.stripe ||
-    palette.mix.background !== mix.background || palette.mix.hover !== mix.hover || !sameRgb(palette.mix.hoverColor, mix.hoverColor)) {
-    palette = { background, mix: { ...mix }, colors: new Map() };
+  if (!palette || palette.background !== background || palette.appearance !== appearance || palette.mode !== mode || palette.tokens !== tokens ||
+    palette.mix.clock !== mix.clock || palette.mix.stripe !== mix.stripe || palette.mix.background !== mix.background ||
+    palette.mix.hover !== mix.hover || !sameRgb(palette.mix.hoverColor, mix.hoverColor)) {
+    palette = { background, mix: { ...mix }, colors: new Map(), appearance, mode, tokens };
     palettes.set(theme, palette);
   }
   const key = (layers.background ? "b" : "") + (layers.hover ? "h" : "");
